@@ -95,7 +95,7 @@ Fees, nonces, hashes and submit errors are in [transactions.md](transactions.md)
 
 Tauri lets a window call only the commands its capability grants:
 
-- `src-tauri/capabilities/default.json` gives the main window the `main-window` set (`src-tauri/permissions/main-window.toml`) plus core, shell open, dialog, store, HTTP and updater permissions.
+- `src-tauri/capabilities/default.json` gives the main window the `main-window` set (`src-tauri/permissions/main-window.toml`) plus core, shell open, dialog, store, HTTP and updater permissions. HTTP reaches only the fixed hosts listed there (token lists, the indexer, the AI providers and local Ollama and LM Studio), redirects included; a custom AI endpoint is added for its origin by `ai_allow_endpoint` (https, or plain http on this computer only). Node calls go through `node_rpc_post`.
 - `src-tauri/capabilities/tray.json` gives the panel the `tray-window` set: no wallet, PVAC or file commands.
 - `src-tauri/capabilities/dapp.json` gives `dapp-*` windows on `https://*` and `http://localhost:*` only `dapp_bridge_request`. The `dapp-oct-*` capability is added at start for the frame listener's origin with the same single permission.
 - Behind the ACL, wallet, vault, workspace and window commands check the caller again (`require_main`), panel commands `require_tray` and the bridge `require_dapp` (`src-tauri/src/guard/ipc_guard.rs`).

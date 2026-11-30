@@ -57,6 +57,7 @@ All in the app data folder (`com.0xio.desktop`):
 | File | Holds |
 |------|-------|
 | `vault.json`, `vault.json.bak` | The sealed wallets and the previous copy |
+| `unlock-limit.json` | Failed password count and the lockout end, so a restart does not reset them |
 | `ws_pairings.json` | Paired extensions and programs, and the connection settings |
 | `ws_sites.json` | Connected sites per network and address, and the hashes of site tokens |
 | `logs/` | Daily log files; Settings shows their size and opens the folder |
@@ -67,6 +68,7 @@ Files that hold wallet or site state are written atomically and readable by this
 
 - A command that touches keys, the vault, the workspace or windows checks its caller with `require_main`, even though the capability already limits it.
 - A new command is added to `lib.rs` and `build.rs`, listed in `src-tauri/permissions/` and granted only to the window that needs it, never to a window that loads remote content. `command_guard.rs` must still pass.
-- Lock zeroizes the session password and the vault key held in memory.
+- Lock zeroizes the session password, the vault key and every key and phrase held in memory. Commands read keys under the session lock (`with_wallets`, `edit_wallets`) and never take a copy out.
+- A password guess is counted and saved before its key derivation runs, so guesses sent at once cannot pass the limit.
 - No new crate without a maintainer's agreement first; prefer a small helper.
 - Run `cd src-tauri && cargo test` (needs the privacy engine crates) before a pull request.

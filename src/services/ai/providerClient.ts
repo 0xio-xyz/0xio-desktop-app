@@ -1,7 +1,7 @@
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { logger } from "src/lib/logger";
 import type { AISuggestionConfig } from "src/services/ai/aiSuggestionService";
-import { endpointBase } from "src/services/ai/modelCatalog";
+import { allowEndpoint, endpointBase } from "src/services/ai/modelCatalog";
 
 export interface ChatMessage {
   role: "user" | "assistant" | "system";
@@ -333,6 +333,7 @@ export async function complete(
   const guard = silenceGuard(opts.signal, config.provider);
   const started = Date.now();
   try {
+    if (config.provider === "custom") await allowEndpoint(req.endpoint);
     const res = await tauriFetch(req.endpoint, {
       method: "POST",
       headers: req.headers,
@@ -397,6 +398,7 @@ export async function streamCompletion(
   opts.onStatus?.("waiting");
   logger.info("ai", `${config.provider} ${model} request sent`);
   try {
+    if (config.provider === "custom") await allowEndpoint(req.endpoint);
     const res = await tauriFetch(req.endpoint, {
       method: "POST",
       headers: req.headers,

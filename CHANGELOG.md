@@ -5,6 +5,13 @@
 ### Security
 
 - The app window reaches other servers over https only; plain http is allowed only to this computer (local nodes and AI models). Adding a network checks it the same way as every other node call.
+- Lock wipes every key and phrase held in memory, not only the password; commands read keys in place instead of copying the wallet list.
+- Failed unlock attempts are counted before the password check runs and are kept across restarts.
+- Older extensions without pairing are refused unless turned on in Paired apps; init with a raw key is gone.
+- Popups and new-window links from sites open in the system browser and never as an app window.
+- The app window's HTTP reaches only the fixed hosts it uses and a custom AI endpoint the user set; redirects are checked too.
+- dApp window requests go to the main window only.
+- Reported privately by [BLVCKIVX](https://x.com/BLVCKIVX).
 - Circles ask once per site before any bridge call but circle.context (wallet reads, signed circle reads, relay calls, fhe verifiers); the grant is per network, wallet and circle, listed in Connected sites and removed there.
 
 ### Added

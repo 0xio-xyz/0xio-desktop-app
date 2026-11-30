@@ -84,7 +84,7 @@ style-src 'unsafe-inline'; font-src data:";
 
 /// Opaque origin for a page in its own window, or one oct:// site could read another's storage.
 const WINDOW_SANDBOX: &str =
-    "; sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox";
+    "; sandbox allow-scripts allow-forms allow-popups";
 
 struct Doc {
     bytes: Vec<u8>,
@@ -351,7 +351,7 @@ mod tests {
     const OLD_CHAIN: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; connect-src https://devnet.octrascan.io/rpc";
     const OLD_ASSET: &str = "default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline'; font-src data:";
     const OLD_SANDBOX: &str =
-        "; sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox";
+        "; sandbox allow-scripts allow-forms allow-popups";
 
     fn serial() -> std::sync::MutexGuard<'static, ()> {
         static GATE: Mutex<()> = Mutex::new(());

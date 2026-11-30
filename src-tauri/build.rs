@@ -6,6 +6,7 @@ const COMMANDS: &[&str] = &[
     "circle_read_picked",
     "nft_fetch",
     "node_rpc_post",
+    "ai_allow_endpoint",
     "pvac_init_wallet",
     "pvac_destroy",
     "pvac_encrypt",

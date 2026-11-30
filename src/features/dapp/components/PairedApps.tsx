@@ -49,7 +49,7 @@ export default function PairedApps({
 }) {
   const { t } = useTranslation();
   const { list, settings, permission, forget, save, openNotifySettings } = pairing;
-  const legacyOn = settings?.allow_legacy ?? true;
+  const legacyOn = settings?.allow_legacy ?? false;
   const remove = (key: string) => {
     if (sitesOf(key).length > 0) return onRemoving(key);
     void forget(key);

@@ -96,7 +96,8 @@ pub async fn dapp_bridge_request(
 
     tlog!("[0xio-desktop] bridge -> wallet UI (id={id}, origin={origin})");
     handle
-        .emit(
+        .emit_to(
+            "main",
             "dapp-bridge-request",
             BridgeRequest {
                 id: key.clone(),

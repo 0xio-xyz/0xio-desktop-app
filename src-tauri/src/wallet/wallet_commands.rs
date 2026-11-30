@@ -8,7 +8,7 @@ use sha2::{Sha256, Sha512};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Manager, Runtime, Webview};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 use crate::guard::ipc_guard::require_main;
 use crate::tlog;
 
@@ -20,10 +20,22 @@ type HmacSha512 = Hmac<Sha512>;
 fn derive_hd_key(seed: &[u8]) -> [u8; 32] {
     let mut mac = <HmacSha512 as KeyInit>::new_from_slice(b"Octra seed").expect("HMAC key size");
     mac.update(seed);
-    let result = mac.finalize().into_bytes();
+    let mut result = mac.finalize().into_bytes();
     let mut key = [0u8; 32];
     key.copy_from_slice(&result[..32]);
+    result.as_mut_slice().zeroize();
     key
+}
+
+/// HD child: HMAC-SHA512("Octra seed", seed || index_le_u32)[0..32], as webcli derives it.
+fn account_key(seed: &[u8], index: u32) -> [u8; 32] {
+    if index == 0 {
+        return derive_hd_key(seed);
+    }
+    let mut data = Zeroizing::new(Vec::with_capacity(seed.len() + 4));
+    data.extend_from_slice(seed);
+    data.extend_from_slice(&index.to_le_bytes());
+    derive_hd_key(&data)
 }
 
 fn derive_address(pub_bytes: &[u8; 32]) -> String {
@@ -55,23 +67,27 @@ fn address_of_key(private_key: &[u8; 32]) -> (String, bool) {
     ensure_valid_address(&derive_address(&pub_bytes))
 }
 
-/// The key of a recovery phrase: BIP39 when the words parse, raw PBKDF2 for a non-standard phrase.
-/// Import and the import preview share it, so the address a preview names is the one saved.
-fn key_from_mnemonic(words: &[String]) -> [u8; 32] {
-    let mut mnemonic_str = words.join(" ");
-    let mut seed = match bip39::Mnemonic::parse_normalized(&mnemonic_str) {
-        Ok(m) => m.to_seed("").to_vec(),
+/// BIP39 when the words parse, raw PBKDF2 for a non-standard phrase.
+fn seed_of_phrase(words: &[String]) -> Zeroizing<[u8; 64]> {
+    let mnemonic_str = Zeroizing::new(words.join(" "));
+    let mut seed = Zeroizing::new([0u8; 64]);
+    match bip39::Mnemonic::parse_normalized(&mnemonic_str) {
+        Ok(m) => {
+            let mut bip = m.to_seed("");
+            seed.copy_from_slice(&bip);
+            bip.zeroize();
+        }
         Err(_) => {
             tlog!("[wallet] Non-standard mnemonic, using raw PBKDF2-SHA512 derivation");
-            let mut raw_seed = [0u8; 64];
-            pbkdf2_hmac::<Sha512>(mnemonic_str.as_bytes(), b"mnemonic", 2048, &mut raw_seed);
-            raw_seed.to_vec()
+            pbkdf2_hmac::<Sha512>(mnemonic_str.as_bytes(), b"mnemonic", 2048, &mut *seed);
         }
-    };
-    mnemonic_str.zeroize();
-    let key = derive_hd_key(&seed);
-    seed.zeroize();
-    key
+    }
+    seed
+}
+
+/// Import and the import preview share it, so the address a preview names is the one saved.
+fn key_from_mnemonic(words: &[String]) -> [u8; 32] {
+    derive_hd_key(&*seed_of_phrase(words))
 }
 
 fn key_from_b64(private_key: &str) -> Result<[u8; 32], String> {
@@ -112,18 +128,25 @@ pub struct WalletEntry {
     pub seal_pending: bool,
 }
 
-impl Drop for WalletEntry {
-    fn drop(&mut self) {
-        if let Some(ref mut pk) = self.private_key {
+/// Wipes the key and the phrase; the public fields stay readable.
+impl Zeroize for WalletEntry {
+    fn zeroize(&mut self) {
+        if let Some(pk) = self.private_key.as_mut() {
             pk.zeroize();
         }
-        if let Some(ref mut words) = self.mnemonic {
-            for word in words.iter_mut() {
-                word.zeroize();
-            }
+        if let Some(words) = self.mnemonic.as_mut() {
+            words.zeroize();
         }
     }
 }
+
+impl Drop for WalletEntry {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl zeroize::ZeroizeOnDrop for WalletEntry {}
 
 fn default_true() -> bool { true }
 
@@ -339,7 +362,7 @@ fn save_wallets_dropping_previous<R: Runtime>(
 }
 
 use std::sync::{Mutex, OnceLock};
-static SESSION_PASSWORD: Mutex<Option<String>> = Mutex::new(None);
+static SESSION_PASSWORD: Mutex<Option<Zeroizing<String>>> = Mutex::new(None);
 static WALLET_CACHE: Mutex<Option<Vec<WalletEntry>>> = Mutex::new(None);
 static SESSION_VAULT_KEY: Mutex<Option<([u8; 32], [u8; 32])>> = Mutex::new(None);
 static SESSION_HELL_MODE: Mutex<bool> = Mutex::new(false);
@@ -365,18 +388,13 @@ fn forget_session() {
     forget_vault_key();
     end_reveal();
     *PASSWORD_VERIFIED.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let mut guard = SESSION_PASSWORD.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(ref mut pw) = *guard {
-        pw.zeroize();
-    }
-    *guard = None;
-    drop(guard);
+    SESSION_PASSWORD.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
     idle.active_at = None;
     idle.working_until = None;
 }
 
-fn start_session(password: String) {
+fn start_session(password: Zeroizing<String>) {
     *SESSION_PASSWORD.lock().unwrap_or_else(|e| e.into_inner()) = Some(password);
     IDLE.lock().unwrap_or_else(|e| e.into_inner()).active_at = Some(SystemTime::now());
 }
@@ -456,15 +474,69 @@ pub async fn wallet_idle_report(
     report_idle(auto_lock_minutes, active, working, SystemTime::now())
 }
 
+#[derive(Default)]
 struct UnlockRateLimit {
     failed_attempts: u32,
-    locked_until: Option<Instant>,
+    locked_until: Option<SystemTime>,
+    file: Option<PathBuf>,
+}
+
+/// Wall-clock time, so a lockout outlives a restart of the app.
+#[derive(Serialize, Deserialize, Default)]
+struct SavedLimit {
+    failed_attempts: u32,
+    locked_until_ms: Option<u64>,
+}
+
+impl UnlockRateLimit {
+    fn restored(file: PathBuf) -> Self {
+        let saved: SavedLimit = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            failed_attempts: saved.failed_attempts,
+            locked_until: saved.locked_until_ms.map(|ms| SystemTime::UNIX_EPOCH + Duration::from_millis(ms)),
+            file: Some(file),
+        }
+    }
+
+    fn save(&self) {
+        let Some(file) = &self.file else { return };
+        let saved = SavedLimit {
+            failed_attempts: self.failed_attempts,
+            locked_until_ms: self
+                .locked_until
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&saved) {
+            if let Err(e) = crate::system::atomic_file::write(file, &bytes) {
+                tlog!("[wallet] unlock limit not saved: {}", e);
+            }
+        }
+    }
+
+    /// Capped at the longest lockout, so a clock set back cannot lock the wallet for longer.
+    fn wait_left(&self, now: SystemTime) -> Option<Duration> {
+        let left = self.locked_until?.duration_since(now).ok()?;
+        (!left.is_zero()).then(|| left.min(Duration::from_secs(MAX_LOCKOUT_SECS)))
+    }
 }
 
 static UNLOCK_RATE_LIMIT: Mutex<UnlockRateLimit> = Mutex::new(UnlockRateLimit {
     failed_attempts: 0,
     locked_until: None,
+    file: None,
 });
+
+fn unlock_limit<R: Runtime>(app: &AppHandle<R>) -> &'static Mutex<UnlockRateLimit> {
+    let mut guard = UNLOCK_RATE_LIMIT.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.file.is_none() {
+        *guard = UnlockRateLimit::restored(vault_path(app).with_file_name("unlock-limit.json"));
+    }
+    &UNLOCK_RATE_LIMIT
+}
 
 const MAX_UNLOCK_ATTEMPTS: u32 = 5;
 const BASE_LOCKOUT_SECS: u64 = 30;
@@ -486,14 +558,10 @@ pub struct UnlockStatus {
     locked_seconds: u64,
 }
 
-fn unlock_status_of(rl: &UnlockRateLimit, now: Instant) -> UnlockStatus {
-    let locked_seconds = match rl.locked_until {
-        Some(until) if now < until => {
-            let left = until - now;
-            left.as_secs() + u64::from(left.subsec_nanos() > 0)
-        }
-        _ => 0,
-    };
+fn unlock_status_of(rl: &UnlockRateLimit, now: SystemTime) -> UnlockStatus {
+    let locked_seconds = rl
+        .wait_left(now)
+        .map_or(0, |left| left.as_secs() + u64::from(left.subsec_nanos() > 0));
     UnlockStatus {
         attempts_left: MAX_UNLOCK_ATTEMPTS.saturating_sub(rl.failed_attempts).max(1),
         next_lockout_seconds: lockout_for((rl.failed_attempts + 1).max(MAX_UNLOCK_ATTEMPTS)),
@@ -505,18 +573,23 @@ fn too_many(seconds: u64) -> String {
     format!("Too many failed attempts. Try again in {} seconds.", seconds)
 }
 
+/// Each guess is counted, and saved, before its PBKDF2 runs: guesses sent at once cannot pass the
+/// limit, and quitting mid-guess does not take one back. The right password clears the count.
 fn limited<T>(
     limit: &Mutex<UnlockRateLimit>,
     attempt: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     {
-        let guard = limit.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(locked_until) = guard.locked_until {
-            let now = Instant::now();
-            if now < locked_until {
-                return Err(too_many((locked_until - now).as_secs() + 1));
-            }
+        let mut guard = limit.lock().unwrap_or_else(|e| e.into_inner());
+        let now = SystemTime::now();
+        if let Some(left) = guard.wait_left(now) {
+            return Err(too_many(left.as_secs() + 1));
         }
+        guard.failed_attempts = guard.failed_attempts.saturating_add(1);
+        if guard.failed_attempts >= MAX_UNLOCK_ATTEMPTS {
+            guard.locked_until = Some(now + Duration::from_secs(lockout_for(guard.failed_attempts)));
+        }
+        guard.save();
     }
     let result = attempt();
     let mut guard = limit.lock().unwrap_or_else(|e| e.into_inner());
@@ -524,15 +597,16 @@ fn limited<T>(
         Ok(value) => {
             guard.failed_attempts = 0;
             guard.locked_until = None;
+            guard.save();
             Ok(value)
         }
         Err(e) => {
-            guard.failed_attempts = guard.failed_attempts.saturating_add(1);
             if guard.failed_attempts < MAX_UNLOCK_ATTEMPTS {
                 return Err(e);
             }
             let lockout = lockout_for(guard.failed_attempts);
-            guard.locked_until = Some(Instant::now() + Duration::from_secs(lockout));
+            guard.locked_until = Some(SystemTime::now() + Duration::from_secs(lockout));
+            guard.save();
             tlog!("[wallet] Rate limited: {} failed attempts, locked for {}s", guard.failed_attempts, lockout);
             Err(too_many(lockout))
         }
@@ -549,7 +623,7 @@ fn open_limited_at(
 }
 
 fn open_wallets_limited<R: Runtime>(app: &AppHandle<R>, password: &str) -> Result<Vec<WalletEntry>, String> {
-    open_limited_at(&vault_path(app), &UNLOCK_RATE_LIMIT, password)
+    open_limited_at(&vault_path(app), unlock_limit(app), password)
 }
 
 static PASSWORD_VERIFIED: Mutex<Option<Instant>> = Mutex::new(None);
@@ -633,9 +707,10 @@ pub(crate) fn revealed_secret<R: Runtime>(
             return Err(REVEAL_OVER.to_string());
         }
     }
-    let wallets = get_cached_wallets(app)?;
-    let wallet = wallets.iter().find(|w| w.id == wallet_id).ok_or("Wallet not found")?;
-    exportable_secret(wallet, kind)
+    with_wallets(app, |wallets| {
+        let wallet = wallets.iter().find(|w| w.id == wallet_id).ok_or("Wallet not found")?;
+        exportable_secret(wallet, kind)
+    })
 }
 
 fn shares_phrase(a: &WalletEntry, b: &WalletEntry) -> bool {
@@ -659,31 +734,43 @@ fn mark_phrase_backed_up(wallets: &mut [WalletEntry], wallet_id: &str) -> Result
     Ok(changed)
 }
 
-fn get_session_password() -> Result<String, String> {
-    lock_if_idle()?;
-    let guard = SESSION_PASSWORD.lock().unwrap_or_else(|e| e.into_inner());
-    guard.clone().ok_or(LOCKED.to_string())
-}
-
-fn get_cached_wallets<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<WalletEntry>, String> {
-    cached_wallets_or(|password| load_wallets(app, password))
-}
-
-fn cached_wallets_or(
+/// Runs `f` on the session's wallets and password under the cache lock: no copy of a key or the
+/// password leaves it. The vault is opened once after unlock, then read from the cache.
+fn wallets_or<T>(
     load: impl FnOnce(&str) -> Result<Vec<WalletEntry>, String>,
-) -> Result<Vec<WalletEntry>, String> {
+    f: impl FnOnce(&mut Vec<WalletEntry>, &str) -> Result<T, String>,
+) -> Result<T, String> {
     lock_if_idle()?;
-    {
-        let guard = WALLET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref wallets) = *guard {
-            return Ok(wallets.clone());
-        }
+    let mut cache = WALLET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let session = SESSION_PASSWORD.lock().unwrap_or_else(|e| e.into_inner());
+    let password = session.as_deref().ok_or(LOCKED)?;
+    if cache.is_none() {
+        *cache = Some(load(password)?);
     }
-    let password = get_session_password()?;
-    let wallets = load(&password)?;
-    let mut guard = WALLET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = Some(wallets.clone());
-    Ok(wallets)
+    f(cache.as_mut().expect("cache filled above"), password)
+}
+
+fn with_wallets<R: Runtime, T>(
+    app: &AppHandle<R>,
+    f: impl FnOnce(&[WalletEntry]) -> Result<T, String>,
+) -> Result<T, String> {
+    wallets_or(|password| load_wallets(app, password), |wallets, _| f(wallets))
+}
+
+/// `f` changes a copy and saves it; the cache takes the copy only once that worked.
+fn edit_wallets<R: Runtime, T>(
+    app: &AppHandle<R>,
+    f: impl FnOnce(&mut Vec<WalletEntry>, &str) -> Result<T, String>,
+) -> Result<T, String> {
+    wallets_or(
+        |password| load_wallets(app, password),
+        |cached, password| {
+            let mut next = cached.clone();
+            let done = f(&mut next, password)?;
+            *cached = next;
+            Ok(done)
+        },
+    )
 }
 
 fn canonical_address(address: &str) -> String {
@@ -714,17 +801,18 @@ pub(crate) fn session_wallet_seed<R: Runtime>(
     wallet_id: &str,
     expect_address: &str,
 ) -> Result<[u8; 32], String> {
-    wallet_seed(&get_cached_wallets(app)?, wallet_id, expect_address)
+    with_wallets(app, |wallets| wallet_seed(wallets, wallet_id, expect_address))
 }
 
-fn update_wallet_cache(wallets: &[WalletEntry]) {
-    let mut guard = WALLET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = Some(wallets.to_vec());
+fn set_wallet_cache(wallets: Vec<WalletEntry>) {
+    *WALLET_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(wallets);
 }
 
 fn clear_wallet_cache() {
-    let mut guard = WALLET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = None;
+    let taken = WALLET_CACHE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(mut wallets) = taken {
+        wallets.iter_mut().for_each(Zeroize::zeroize);
+    }
 }
 
 fn now_secs() -> u64 {
@@ -792,8 +880,9 @@ fn generate_wallet_entry(name: String, seal_pending: bool) -> Result<WalletEntry
             .map_err(|e| format!("Mnemonic generation failed: {}", e))?;
         entropy.zeroize();
 
-        let seed = mnemonic.to_seed("");
+        let mut seed = mnemonic.to_seed("");
         let mut pk = derive_hd_key(&seed);
+        seed.zeroize();
         let signing_key = SigningKey::from_bytes(&pk);
         let pub_bytes = signing_key.verifying_key().to_bytes();
         let addr = derive_address(&pub_bytes);
@@ -846,21 +935,20 @@ pub async fn wallet_create<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<serde_json::Value, String> {
     require_main(&webview)?;
+    let password = Zeroizing::new(password);
     let cmd_start = Instant::now();
     if read_vault(&app)?.is_some() {
         return Err("A vault already exists on this computer".to_string());
     }
-    let wallet = generate_wallet_entry("Main Vault".to_string(), sealed.unwrap_or(false))?;
-    let address = wallet.address.clone();
-
-    save_wallets(&app, &[wallet.clone()], &password)?;
+    let wallets = vec![generate_wallet_entry("Main Vault".to_string(), sealed.unwrap_or(false))?];
+    save_wallets(&app, &wallets, &password)?;
+    // The phrase stays in the vault: Create never shows it, the Backup screen asks for it later.
+    let result = created_wallet_json(&wallets[0]);
+    tlog!("[wallet] wallet_create completed in {}ms (address: {})", cmd_start.elapsed().as_millis(), &wallets[0].address[..10]);
 
     start_session(password);
-    update_wallet_cache(&[wallet.clone()]);
-
-    tlog!("[wallet] wallet_create completed in {}ms (address: {})", cmd_start.elapsed().as_millis(), &address[..10]);
-    // The phrase stays in the vault: Create never shows it, the Backup screen asks for it later.
-    Ok(created_wallet_json(&wallet))
+    set_wallet_cache(wallets);
+    Ok(result)
 }
 
 fn phrase_wallet_entry(mnemonic: Vec<String>, sealed: bool) -> Result<(WalletEntry, bool), String> {
@@ -975,19 +1063,18 @@ pub async fn wallet_import_mnemonic<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<Vec<serde_json::Value>, String> {
     require_main(&webview)?;
+    let password = Zeroizing::new(password);
     let cmd_start = Instant::now();
     let sealed = is_hell_mode_active();
     let (wallet, is_padded) = phrase_wallet_entry(mnemonic, sealed)?;
     let address = wallet.address.clone();
-    let wallets = add_imported_wallet(&vault_path(&app), &UNLOCK_RATE_LIMIT, wallet, &password, sealed)?;
-
-    start_session(password);
-    update_wallet_cache(&wallets);
-
+    let wallets = add_imported_wallet(&vault_path(&app), unlock_limit(&app), wallet, &password, sealed)?;
     let result = imported_phrase_json(&wallets, &address, is_padded);
 
+    start_session(password);
+    set_wallet_cache(wallets);
+
     tlog!("[wallet] wallet_import_mnemonic completed in {}ms (padded={})", cmd_start.elapsed().as_millis(), is_padded);
-    drop(wallets);
     Ok(result)
 }
 
@@ -999,19 +1086,17 @@ pub async fn wallet_import_private_key<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<serde_json::Value, String> {
     require_main(&webview)?;
+    let password = Zeroizing::new(password);
     let cmd_start = Instant::now();
     let sealed = is_hell_mode_active();
     let (wallet, is_padded) = key_wallet_entry(private_key, sealed)?;
-    let wallets = add_imported_wallet(&vault_path(&app), &UNLOCK_RATE_LIMIT, wallet, &password, sealed)?;
-    let wallet = wallets.last().cloned().ok_or("Wallet not found")?;
+    let wallets = add_imported_wallet(&vault_path(&app), unlock_limit(&app), wallet, &password, sealed)?;
+    let result = imported_key_json(wallets.last().ok_or("Wallet not found")?, is_padded);
 
     start_session(password);
-    update_wallet_cache(&wallets);
-
-    let result = imported_key_json(&wallet, is_padded);
+    set_wallet_cache(wallets);
 
     tlog!("[wallet] wallet_import_private_key completed in {}ms (padded={})", cmd_start.elapsed().as_millis(), is_padded);
-    drop(wallets);
     Ok(result)
 }
 
@@ -1031,9 +1116,10 @@ pub(crate) fn unlock_with_password<R: Runtime>(
     app: &AppHandle<R>,
     password: String,
 ) -> Result<Vec<serde_json::Value>, String> {
+    let password = Zeroizing::new(password);
     let cmd_start = Instant::now();
     let vault = read_vault(app)?.ok_or("Vault not found")?;
-    let wallets = limited(&UNLOCK_RATE_LIMIT, || open_vault(&vault, &password))?;
+    let wallets = limited(unlock_limit(app), || open_vault(&vault, &password))?;
     tlog!("[wallet] wallet_unlock: vault decrypted in {}ms ({} wallets)", cmd_start.elapsed().as_millis(), wallets.len());
 
     if let Err(e) = require_password_for_keys(&wallets, &password) {
@@ -1041,21 +1127,21 @@ pub(crate) fn unlock_with_password<R: Runtime>(
         return Err(e);
     }
     set_hell_mode_active(vault.hell_mode);
-
-    start_session(password);
-    update_wallet_cache(&wallets);
-
     let result = wallets_to_json(&wallets);
 
-    drop(wallets);
+    start_session(password);
+    set_wallet_cache(wallets);
     Ok(result)
 }
 
 #[tauri::command]
-pub async fn wallet_unlock_status<R: Runtime>(webview: Webview<R>) -> Result<UnlockStatus, String> {
+pub async fn wallet_unlock_status<R: Runtime>(
+    webview: Webview<R>,
+    app: AppHandle<R>,
+) -> Result<UnlockStatus, String> {
     require_main(&webview)?;
-    let guard = UNLOCK_RATE_LIMIT.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(unlock_status_of(&guard, Instant::now()))
+    let guard = unlock_limit(&app).lock().unwrap_or_else(|e| e.into_inner());
+    Ok(unlock_status_of(&guard, SystemTime::now()))
 }
 
 /// What an import would add, without saving it: the kind and the address. The secret is read
@@ -1103,15 +1189,12 @@ pub async fn wallet_mark_backed_up<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<Vec<serde_json::Value>, String> {
     require_main(&webview)?;
-    let password = get_session_password()?;
-    let mut wallets = get_cached_wallets(&app)?;
-    if mark_phrase_backed_up(&mut wallets, &wallet_id)? {
-        save_wallets(&app, &wallets, &password)?;
-        update_wallet_cache(&wallets);
-    }
-    let result = wallets_to_json(&wallets);
-    drop(wallets);
-    Ok(result)
+    edit_wallets(&app, |wallets, password| {
+        if mark_phrase_backed_up(wallets, &wallet_id)? {
+            save_wallets(&app, wallets, password)?;
+        }
+        Ok(wallets_to_json(wallets))
+    })
 }
 
 pub(crate) fn lock_session() {
@@ -1133,7 +1216,7 @@ pub async fn wallet_get_public_key<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<String, String> {
     require_main(&webview)?;
-    public_key_of(&get_cached_wallets(&app)?, &wallet_id)
+    with_wallets(&app, |wallets| public_key_of(wallets, &wallet_id))
 }
 
 fn public_key_of(wallets: &[WalletEntry], wallet_id: &str) -> Result<String, String> {
@@ -1168,7 +1251,7 @@ pub async fn wallet_sign_transaction<R: Runtime>(
 ) -> Result<String, String> {
     require_main(&webview)?;
     let cmd_start = Instant::now();
-    let signature = sign_with_wallet(&get_cached_wallets(&app)?, &wallet_id, &message)?;
+    let signature = with_wallets(&app, |wallets| sign_with_wallet(wallets, &wallet_id, &message))?;
     tlog!("[wallet] wallet_sign_transaction completed in {}ms", cmd_start.elapsed().as_millis());
     Ok(signature)
 }
@@ -1223,39 +1306,38 @@ pub async fn wallet_delete<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<Vec<serde_json::Value>, String> {
     require_main(&webview)?;
-    let password = get_session_password()?;
-    if !password.is_empty() {
-        let mut verified = PASSWORD_VERIFIED.lock().unwrap_or_else(|e| e.into_inner());
-        if !take_verified(&mut verified, Instant::now()) {
-            return Err("Enter your password to delete this wallet".to_string());
+    let remaining = edit_wallets(&app, |wallets, password| {
+        if !password.is_empty() {
+            let mut verified = PASSWORD_VERIFIED.lock().unwrap_or_else(|e| e.into_inner());
+            if !take_verified(&mut verified, Instant::now()) {
+                return Err("Enter your password to delete this wallet".to_string());
+            }
+        }
+        let was_active = wallets.iter().find(|w| w.id == wallet_id).map(|w| w.is_active).unwrap_or(false);
+        wallets.retain(|w| w.id != wallet_id);
+        if wallets.is_empty() {
+            return Ok(None);
+        }
+        if was_active {
+            if let Some(first) = wallets.first_mut() {
+                first.is_active = true;
+            }
+        }
+        save_wallets_dropping_previous(&app, wallets, password)?;
+        tlog!("[wallet] wallet_delete: removed {}, {} remaining", &wallet_id[..8], wallets.len());
+        Ok(Some(wallets_to_json(wallets)))
+    })?;
+
+    match remaining {
+        Some(result) => Ok(result),
+        None => {
+            forget_session();
+            set_hell_mode_active(false);
+            remove_vault_files(&vault_path(&app))?;
+            tlog!("[wallet] wallet_delete: last wallet removed - vault reset");
+            Ok(vec![])
         }
     }
-    let mut wallets = get_cached_wallets(&app)?;
-
-    let was_active = wallets.iter().find(|w| w.id == wallet_id).map(|w| w.is_active).unwrap_or(false);
-    wallets.retain(|w| w.id != wallet_id);
-
-    if wallets.is_empty() {
-        forget_session();
-        set_hell_mode_active(false);
-        remove_vault_files(&vault_path(&app))?;
-        tlog!("[wallet] wallet_delete: last wallet removed - vault reset");
-        return Ok(vec![]);
-    }
-
-    if was_active {
-        if let Some(first) = wallets.first_mut() {
-            first.is_active = true;
-        }
-    }
-
-    save_wallets_dropping_previous(&app, &wallets, &password)?;
-    update_wallet_cache(&wallets);
-
-    let result = wallets_to_json(&wallets);
-    tlog!("[wallet] wallet_delete: removed {}, {} remaining", &wallet_id[..8], wallets.len());
-    drop(wallets);
-    Ok(result)
 }
 
 fn add_created_wallet(
@@ -1263,14 +1345,14 @@ fn add_created_wallet(
     limit: &Mutex<UnlockRateLimit>,
     password: &str,
     sealed: bool,
-) -> Result<(Vec<WalletEntry>, WalletEntry), String> {
+) -> Result<Vec<WalletEntry>, String> {
     let mut wallets = open_limited_at(path, limit, password)?;
     let name = unique_wallet_name(&format!("Wallet {}", wallets.len() + 1), wallets.iter().map(|w| w.name.as_str()));
     let wallet = generate_wallet_entry(name, sealed)?;
     wallets.iter_mut().for_each(|w| w.is_active = false);
-    wallets.push(wallet.clone());
+    wallets.push(wallet);
     write_vault_at(path, &seal_wallets(&wallets, password, sealed)?, true)?;
-    Ok((wallets, wallet))
+    Ok(wallets)
 }
 
 #[tauri::command]
@@ -1280,18 +1362,17 @@ pub async fn wallet_create_additional<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<serde_json::Value, String> {
     require_main(&webview)?;
+    let password = Zeroizing::new(password);
     let cmd_start = Instant::now();
 
-    let (wallets, wallet) =
-        add_created_wallet(&vault_path(&app), &UNLOCK_RATE_LIMIT, &password, is_hell_mode_active())?;
-    update_wallet_cache(&wallets);
-
+    let wallets = add_created_wallet(&vault_path(&app), unlock_limit(&app), &password, is_hell_mode_active())?;
+    let wallet = wallets.last().ok_or("Wallet not found")?;
+    let result = created_wallet_json(wallet);
     tlog!("[wallet] wallet_create_additional completed in {}ms (address: {})", cmd_start.elapsed().as_millis(), &wallet.address[..10]);
-    drop(wallets);
-    Ok(created_wallet_json(&wallet))
+    set_wallet_cache(wallets);
+    Ok(result)
 }
 
-/// HD child: HMAC-SHA512("Octra seed", seed || index_le_u32)[0..32], as webcli derives it.
 fn derive_account_at(
     path: &Path,
     limit: &Mutex<UnlockRateLimit>,
@@ -1299,10 +1380,9 @@ fn derive_account_at(
     password: &str,
     hd_index: u32,
     sealed: bool,
-) -> Result<(Vec<WalletEntry>, WalletEntry), String> {
+) -> Result<Vec<WalletEntry>, String> {
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine;
-    use ed25519_dalek::SigningKey;
 
     let mut wallets = open_limited_at(path, limit, password)?;
 
@@ -1311,79 +1391,50 @@ fn derive_account_at(
         .find(|w| w.id == wallet_id)
         .ok_or("Parent wallet not found")?;
 
-    let mnemonic_words = parent
-        .mnemonic
-        .as_ref()
-        .ok_or("Parent wallet has no mnemonic to derive accounts from")?
-        .clone();
+    let mut mnemonic_words = Zeroizing::new(
+        parent
+            .mnemonic
+            .clone()
+            .ok_or("Parent wallet has no mnemonic to derive accounts from")?,
+    );
     let parent_name = parent.name.clone();
     let parent_needs_backup = needs_backup_of(parent, &wallets);
 
-    let mnemonic_str = mnemonic_words.join(" ");
-
-    let seed = match bip39::Mnemonic::parse_normalized(&mnemonic_str) {
-        Ok(m) => m.to_seed("").to_vec(),
-        Err(_) => {
-            let mut raw_seed = [0u8; 64];
-            pbkdf2_hmac::<Sha512>(mnemonic_str.as_bytes(), b"mnemonic", 2048, &mut raw_seed);
-            raw_seed.to_vec()
-        }
-    };
-
-    let mut private_key = if hd_index == 0 {
-        derive_hd_key(&seed)
-    } else {
-        let mut data = Vec::with_capacity(seed.len() + 4);
-        data.extend_from_slice(&seed);
-        data.push((hd_index & 0xFF) as u8);
-        data.push(((hd_index >> 8) & 0xFF) as u8);
-        data.push(((hd_index >> 16) & 0xFF) as u8);
-        data.push(((hd_index >> 24) & 0xFF) as u8);
-        let mut mac = <HmacSha512 as KeyInit>::new_from_slice(b"Octra seed").expect("HMAC key size");
-        mac.update(&data);
-        let result = mac.finalize().into_bytes();
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&result[..32]);
-        key
-    };
-
-    let signing_key = SigningKey::from_bytes(&private_key);
-    let pub_bytes = signing_key.verifying_key().to_bytes();
-    let raw_address = derive_address(&pub_bytes);
-    let (address, _) = ensure_valid_address(&raw_address);
+    let mut private_key = account_key(&*seed_of_phrase(&mnemonic_words), hd_index);
+    let (address, _) = address_of_key(&private_key);
 
     if wallets.iter().any(|w| w.address == address) {
         private_key.zeroize();
         return Err(format!("Account #{} already exists ({})", hd_index, &address[..12]));
     }
+    if address.len() != 47 {
+        private_key.zeroize();
+        return Err("Derived address has an invalid length: try a different index".to_string());
+    }
 
     let private_key_b64 = B64.encode(private_key);
     private_key.zeroize();
-
-    if address.len() != 47 {
-        return Err("Derived address has an invalid length: try a different index".to_string());
-    }
 
     wallets.iter_mut().for_each(|w| w.is_active = false);
 
     let wallet = WalletEntry {
         id: crate::system::uuid::new_v4(),
         name: unique_wallet_name(&format!("{} {}", parent_name, u64::from(hd_index) + 1), wallets.iter().map(|w| w.name.as_str())),
-        address: address.clone(),
+        address,
         wallet_type: "hd".to_string(),
         is_active: true,
         created_at: now_secs(),
         source: "derived".to_string(),
         private_key: Some(private_key_b64),
-        mnemonic: Some(mnemonic_words),
+        mnemonic: Some(std::mem::take(&mut *mnemonic_words)),
         exportable: !sealed,
         needs_backup: parent_needs_backup,
         seal_pending: false,
     };
 
-    wallets.push(wallet.clone());
+    wallets.push(wallet);
     write_vault_at(path, &seal_wallets(&wallets, password, sealed)?, true)?;
-    Ok((wallets, wallet))
+    Ok(wallets)
 }
 
 #[tauri::command]
@@ -1395,20 +1446,21 @@ pub async fn wallet_derive_account<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<serde_json::Value, String> {
     require_main(&webview)?;
+    let password = Zeroizing::new(password);
     let cmd_start = Instant::now();
-    let (wallets, wallet) = derive_account_at(
+    let wallets = derive_account_at(
         &vault_path(&app),
-        &UNLOCK_RATE_LIMIT,
+        unlock_limit(&app),
         &wallet_id,
         &password,
         hd_index,
         is_hell_mode_active(),
     )?;
-    update_wallet_cache(&wallets);
-
+    let wallet = wallets.last().ok_or("Wallet not found")?;
+    let result = created_wallet_json(wallet);
     tlog!("[wallet] wallet_derive_account #{} completed in {}ms (address: {})", hd_index, cmd_start.elapsed().as_millis(), &wallet.address[..10]);
-    drop(wallets);
-    Ok(created_wallet_json(&wallet))
+    set_wallet_cache(wallets);
+    Ok(result)
 }
 
 fn scan_accounts_at(
@@ -1418,56 +1470,25 @@ fn scan_accounts_at(
     password: &str,
     max_index: u32,
 ) -> Result<Vec<serde_json::Value>, String> {
-    use ed25519_dalek::SigningKey;
-
     let wallets = open_limited_at(path, limit, password)?;
     let parent = wallets.iter().find(|w| w.id == wallet_id).ok_or("Parent wallet not found")?;
-    let mnemonic_words = parent.mnemonic.as_ref().ok_or("No mnemonic")?.clone();
-    let mnemonic_str = mnemonic_words.join(" ");
-    let existing_addrs: std::collections::HashSet<String> = wallets.iter().map(|w| w.address.clone()).collect();
+    let seed = seed_of_phrase(parent.mnemonic.as_ref().ok_or("No mnemonic")?);
+    let existing_addrs: std::collections::HashSet<&str> = wallets.iter().map(|w| w.address.as_str()).collect();
 
-    let seed = match bip39::Mnemonic::parse_normalized(&mnemonic_str) {
-        Ok(m) => m.to_seed("").to_vec(),
-        Err(_) => {
-            let mut raw_seed = [0u8; 64];
-            pbkdf2_hmac::<Sha512>(mnemonic_str.as_bytes(), b"mnemonic", 2048, &mut raw_seed);
-            raw_seed.to_vec()
-        }
-    };
-
-    let cap = std::cmp::min(max_index, 50) as usize;
-    let mut accounts = Vec::with_capacity(cap);
-
-    for idx in 0..cap as u32 {
-        let mut pk = if idx == 0 {
-            derive_hd_key(&seed)
-        } else {
-            let mut data = Vec::with_capacity(seed.len() + 4);
-            data.extend_from_slice(&seed);
-            data.push((idx & 0xFF) as u8);
-            data.push(((idx >> 8) & 0xFF) as u8);
-            data.push(((idx >> 16) & 0xFF) as u8);
-            data.push(((idx >> 24) & 0xFF) as u8);
-            let mut mac = <HmacSha512 as KeyInit>::new_from_slice(b"Octra seed").expect("HMAC key size");
-            mac.update(&data);
-            let result = mac.finalize().into_bytes();
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&result[..32]);
-            key
-        };
-        let signing_key = SigningKey::from_bytes(&pk);
-        let pub_bytes = signing_key.verifying_key().to_bytes();
-        let raw_addr = derive_address(&pub_bytes);
-        let (addr, _) = ensure_valid_address(&raw_addr);
-        pk.zeroize();
-
-        let already_imported = existing_addrs.contains(&addr);
-        accounts.push(serde_json::json!({
-            "index": idx,
-            "address": addr,
-            "imported": already_imported,
-        }));
-    }
+    let cap = std::cmp::min(max_index, 50);
+    let accounts = (0..cap)
+        .map(|idx| {
+            let mut pk = account_key(&*seed, idx);
+            let (addr, _) = address_of_key(&pk);
+            pk.zeroize();
+            let already_imported = existing_addrs.contains(addr.as_str());
+            serde_json::json!({
+                "index": idx,
+                "address": addr,
+                "imported": already_imported,
+            })
+        })
+        .collect();
 
     Ok(accounts)
 }
@@ -1481,8 +1502,9 @@ pub async fn wallet_scan_hd_accounts<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<serde_json::Value, String> {
     require_main(&webview)?;
+    let password = Zeroizing::new(password);
     let accounts =
-        scan_accounts_at(&vault_path(&app), &UNLOCK_RATE_LIMIT, &wallet_id, &password, max_index)?;
+        scan_accounts_at(&vault_path(&app), unlock_limit(&app), &wallet_id, &password, max_index)?;
     tlog!("[wallet] scanned {} HD accounts for wallet {}", accounts.len(), &wallet_id[..8.min(wallet_id.len())]);
     Ok(serde_json::json!({ "accounts": accounts }))
 }
@@ -1495,6 +1517,7 @@ pub async fn wallet_export_mnemonic<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<Vec<String>, String> {
     require_main(&webview)?;
+    let password = Zeroizing::new(password);
     let wallets = open_wallets_limited(&app, &password)?;
     let wallet = wallets
         .iter()
@@ -1513,6 +1536,7 @@ pub async fn wallet_export_private_key<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<String, String> {
     require_main(&webview)?;
+    let password = Zeroizing::new(password);
     let wallets = open_wallets_limited(&app, &password)?;
     let wallet = wallets
         .iter()
@@ -1553,19 +1577,15 @@ pub async fn wallet_rename<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<(), String> {
     require_main(&webview)?;
-    let password = get_session_password()?;
-    let mut wallets = get_cached_wallets(&app)?;
-
-    let wallet = wallets
-        .iter_mut()
-        .find(|w| w.id == wallet_id)
-        .ok_or("Wallet not found")?;
-    wallet.name = new_name.clone();
-
-    save_wallets(&app, &wallets, &password)?;
-    update_wallet_cache(&wallets);
+    edit_wallets(&app, |wallets, password| {
+        let wallet = wallets
+            .iter_mut()
+            .find(|w| w.id == wallet_id)
+            .ok_or("Wallet not found")?;
+        wallet.name = new_name.clone();
+        save_wallets(&app, wallets, password)
+    })?;
     tlog!("[wallet] wallet_rename: {} -> {}", &wallet_id[..8], new_name);
-    drop(wallets);
     Ok(())
 }
 
@@ -1576,24 +1596,20 @@ pub async fn wallet_set_active<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<(), String> {
     require_main(&webview)?;
-    let password = get_session_password()?;
-    let mut wallets = get_cached_wallets(&app)?;
-
-    let mut found = false;
-    for w in wallets.iter_mut() {
-        w.is_active = w.id == wallet_id;
-        if w.id == wallet_id {
-            found = true;
+    edit_wallets(&app, |wallets, password| {
+        let mut found = false;
+        for w in wallets.iter_mut() {
+            w.is_active = w.id == wallet_id;
+            if w.id == wallet_id {
+                found = true;
+            }
         }
-    }
-    if !found {
-        return Err("Wallet not found".to_string());
-    }
-
-    save_wallets(&app, &wallets, &password)?;
-    update_wallet_cache(&wallets);
+        if !found {
+            return Err("Wallet not found".to_string());
+        }
+        save_wallets(&app, wallets, password)
+    })?;
     tlog!("[wallet] wallet_set_active: {}", &wallet_id[..8]);
-    drop(wallets);
     Ok(())
 }
 
@@ -1637,26 +1653,31 @@ pub async fn wallet_import_address<R: Runtime>(
         seal_pending: false,
     };
 
-    let (password, mut wallets) = match read_vault(&app)? {
-        Some(_) => (get_session_password()?, get_cached_wallets(&app)?),
-        None => (String::new(), vec![]),
+    let add = |wallets: &mut Vec<WalletEntry>, password: &str| {
+        if wallets.iter().any(|w| w.address == address) {
+            return Err("This address is already in your wallet list".to_string());
+        }
+        wallet.name = unique_wallet_name(&wallet.name, wallets.iter().map(|w| w.name.as_str()));
+        let result = watch_wallet_json(&wallet);
+        wallets.iter_mut().for_each(|w| w.is_active = false);
+        wallets.push(wallet);
+        save_wallets(&app, wallets, password)?;
+        Ok(result)
     };
 
-    if wallets.iter().any(|w| w.address == address) {
-        return Err("This address is already in your wallet list".to_string());
-    }
-
-    wallet.name = unique_wallet_name(&wallet.name, wallets.iter().map(|w| w.name.as_str()));
-    wallets.iter_mut().for_each(|w| w.is_active = false);
-    wallets.push(wallet.clone());
-    save_wallets(&app, &wallets, &password)?;
-
-    start_session(password);
-    update_wallet_cache(&wallets);
+    let result = match read_vault(&app)? {
+        Some(_) => edit_wallets(&app, add)?,
+        None => {
+            let mut wallets = vec![];
+            let result = add(&mut wallets, "")?;
+            start_session(Zeroizing::new(String::new()));
+            set_wallet_cache(wallets);
+            result
+        }
+    };
 
     tlog!("[wallet] wallet_import_address: watching {}", &address[..10]);
-    drop(wallets);
-    Ok(watch_wallet_json(&wallet))
+    Ok(result)
 }
 
 fn watch_wallet_json(wallet: &WalletEntry) -> serde_json::Value {
@@ -1684,18 +1705,13 @@ pub async fn wallet_activate_hell_mode<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<(), String> {
     require_main(&webview)?;
-    let password = get_session_password()?;
-    let mut wallets = get_cached_wallets(&app)?;
-
-    seal_entries(&mut wallets, None);
-
-    set_hell_mode_active(true);
-
-    save_wallets_dropping_previous(&app, &wallets, &password)?;
-    update_wallet_cache(&wallets);
-
-    tlog!("[wallet] HELL MODE ACTIVATED - all {} wallets sealed", wallets.len());
-    drop(wallets);
+    let sealed = edit_wallets(&app, |wallets, password| {
+        seal_entries(wallets, None);
+        set_hell_mode_active(true);
+        save_wallets_dropping_previous(&app, wallets, password)?;
+        Ok(wallets.len())
+    })?;
+    tlog!("[wallet] HELL MODE ACTIVATED - all {} wallets sealed", sealed);
     Ok(())
 }
 
@@ -1703,9 +1719,7 @@ fn seal_entries(wallets: &mut [WalletEntry], only: Option<&str>) {
     for w in wallets.iter_mut().filter(|w| only.map_or(true, |id| w.id == id)) {
         w.exportable = false;
         if let Some(ref mut words) = w.mnemonic {
-            for word in words.iter_mut() {
-                word.zeroize();
-            }
+            words.zeroize();
         }
         w.mnemonic = None;
         w.needs_backup = false;
@@ -1722,27 +1736,25 @@ pub async fn wallet_finish_seal<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<Vec<serde_json::Value>, String> {
     require_main(&webview)?;
-    let password = get_session_password()?;
-    let mut wallets = get_cached_wallets(&app)?;
-    let wallet = wallets
-        .iter()
-        .find(|w| w.id == wallet_id)
-        .ok_or("Wallet not found")?;
-    if !wallet.seal_pending {
-        return Err("This wallet is not waiting for a seal".into());
-    }
-    if is_hell_mode_active() {
-        seal_entries(&mut wallets, Some(&wallet_id));
-    } else {
-        seal_entries(&mut wallets, None);
-        set_hell_mode_active(true);
-    }
-    // save_wallets writes the vault's seal flag from the session flag set above.
-    save_wallets_dropping_previous(&app, &wallets, &password)?;
-    update_wallet_cache(&wallets);
+    let result = edit_wallets(&app, |wallets, password| {
+        let wallet = wallets
+            .iter()
+            .find(|w| w.id == wallet_id)
+            .ok_or("Wallet not found")?;
+        if !wallet.seal_pending {
+            return Err("This wallet is not waiting for a seal".into());
+        }
+        if is_hell_mode_active() {
+            seal_entries(wallets, Some(&wallet_id));
+        } else {
+            seal_entries(wallets, None);
+            set_hell_mode_active(true);
+        }
+        // save_wallets writes the vault's seal flag from the session flag set above.
+        save_wallets_dropping_previous(&app, wallets, password)?;
+        Ok(wallets_to_json(wallets))
+    })?;
     tlog!("[wallet] wallet_finish_seal: {} sealed", &wallet_id[..8.min(wallet_id.len())]);
-    let result = wallets_to_json(&wallets);
-    drop(wallets);
     Ok(result)
 }
 
@@ -1753,19 +1765,14 @@ pub async fn wallet_seal_wallet<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<(), String> {
     require_main(&webview)?;
-    let password = get_session_password()?;
-    let mut wallets = get_cached_wallets(&app)?;
-
-    if !wallets.iter().any(|w| w.id == wallet_id) {
-        return Err("Wallet not found".into());
-    }
-    seal_entries(&mut wallets, Some(&wallet_id));
-
-    save_wallets_dropping_previous(&app, &wallets, &password)?;
-    update_wallet_cache(&wallets);
-
+    edit_wallets(&app, |wallets, password| {
+        if !wallets.iter().any(|w| w.id == wallet_id) {
+            return Err("Wallet not found".into());
+        }
+        seal_entries(wallets, Some(&wallet_id));
+        save_wallets_dropping_previous(&app, wallets, password)
+    })?;
     tlog!("[wallet] wallet_seal_wallet: {} sealed", &wallet_id[..8]);
-    drop(wallets);
     Ok(())
 }
 
@@ -1812,8 +1819,8 @@ fn reseal_at(
 }
 
 fn reseal_vault<R: Runtime>(app: &AppHandle<R>, current_password: &str, new_password: &str) -> Result<(), String> {
-    reseal_at(&vault_path(app), &UNLOCK_RATE_LIMIT, current_password, new_password)?;
-    start_session(new_password.to_string());
+    reseal_at(&vault_path(app), unlock_limit(app), current_password, new_password)?;
+    start_session(Zeroizing::new(new_password.to_string()));
     Ok(())
 }
 
@@ -1825,6 +1832,7 @@ pub async fn wallet_change_password<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<(), String> {
     require_main(&webview)?;
+    let (current_password, new_password) = (Zeroizing::new(current_password), Zeroizing::new(new_password));
     reseal_vault(&app, &current_password, &new_password)?;
     tlog!("[wallet] wallet_change_password: has_password={}", !new_password.is_empty());
     Ok(())
@@ -1838,6 +1846,7 @@ pub async fn wallet_remove_password<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<(), String> {
     require_main(&webview)?;
+    let current_password = Zeroizing::new(current_password);
     reseal_vault(&app, &current_password, "")?;
     tlog!("[wallet] wallet_remove_password: password removed");
     Ok(())
@@ -2012,30 +2021,119 @@ mod tests {
         assert_eq!(lockout_for(u32::MAX), MAX_LOCKOUT_SECS);
     }
 
+    fn limit_of(failed_attempts: u32, locked_until: Option<SystemTime>) -> UnlockRateLimit {
+        UnlockRateLimit { failed_attempts, locked_until, file: None }
+    }
+
     #[test]
     fn status_counts_tries_and_the_running_wait() {
-        let now = Instant::now();
-        let fresh = UnlockRateLimit { failed_attempts: 0, locked_until: None };
+        let now = SystemTime::now();
+        let fresh = limit_of(0, None);
         assert_eq!(
             unlock_status_of(&fresh, now),
             UnlockStatus { attempts_left: 5, next_lockout_seconds: 30, locked_seconds: 0 }
         );
-        let three = UnlockRateLimit { failed_attempts: 3, locked_until: None };
+        let three = limit_of(3, None);
         assert_eq!(unlock_status_of(&three, now).attempts_left, 2);
-        let locked = UnlockRateLimit {
-            failed_attempts: 5,
-            locked_until: Some(now + Duration::from_millis(29_500)),
-        };
+        let locked = limit_of(5, Some(now + Duration::from_millis(29_500)));
         let status = unlock_status_of(&locked, now);
         assert_eq!(status.locked_seconds, 30);
         assert_eq!(status.attempts_left, 1);
         assert_eq!(status.next_lockout_seconds, 60);
-        let expired = UnlockRateLimit { failed_attempts: 5, locked_until: Some(now) };
+        let expired = limit_of(5, Some(now));
         assert_eq!(unlock_status_of(&expired, now + Duration::from_secs(1)).locked_seconds, 0);
+        let clock_set_back = limit_of(5, Some(now + Duration::from_secs(86_400)));
+        assert_eq!(unlock_status_of(&clock_set_back, now).locked_seconds, MAX_LOCKOUT_SECS);
     }
 
     fn fresh_limit() -> Mutex<UnlockRateLimit> {
-        Mutex::new(UnlockRateLimit { failed_attempts: 0, locked_until: None })
+        Mutex::new(UnlockRateLimit::default())
+    }
+
+    #[test]
+    fn guesses_sent_at_once_never_run_more_than_the_limit() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let limit = fresh_limit();
+        let ran = AtomicU32::new(0);
+        let start = std::sync::Barrier::new(20);
+        std::thread::scope(|scope| {
+            for _ in 0..20 {
+                scope.spawn(|| {
+                    start.wait();
+                    let _ = limited(&limit, || {
+                        ran.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(50));
+                        miss()
+                    });
+                });
+            }
+        });
+        assert_eq!(ran.load(Ordering::SeqCst), MAX_UNLOCK_ATTEMPTS);
+        let guard = limit.lock().unwrap();
+        assert_eq!(guard.failed_attempts, MAX_UNLOCK_ATTEMPTS);
+        assert!(guard.wait_left(SystemTime::now()).is_some());
+    }
+
+    #[test]
+    fn a_right_guess_among_parallel_misses_still_opens_and_clears_the_count() {
+        let limit = fresh_limit();
+        let start = std::sync::Barrier::new(4);
+        let opened = std::thread::scope(|scope| {
+            let misses: Vec<_> = (0..3)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        limited(&limit, miss)
+                    })
+                })
+                .collect();
+            let right = scope.spawn(|| {
+                start.wait();
+                std::thread::sleep(Duration::from_millis(20));
+                limited(&limit, || Ok(1))
+            });
+            misses.into_iter().for_each(|m| assert!(m.join().unwrap().is_err()));
+            right.join().unwrap()
+        });
+        assert_eq!(opened, Ok(1));
+        assert_eq!(limit.lock().unwrap().failed_attempts, 0);
+    }
+
+    #[test]
+    fn the_count_and_the_lockout_survive_a_restart() {
+        let dir = crate::system::atomic_file::scratch_dir("limit-restart");
+        let file = dir.join("unlock-limit.json");
+        let limit = Mutex::new(UnlockRateLimit::restored(file.clone()));
+        let counted_before_it_ran = limited(&limit, || {
+            assert_eq!(UnlockRateLimit::restored(file.clone()).failed_attempts, 1);
+            miss()
+        });
+        assert!(counted_before_it_ran.is_err());
+        for _ in 1..MAX_UNLOCK_ATTEMPTS {
+            let _ = limited(&limit, miss);
+        }
+
+        let after = UnlockRateLimit::restored(file.clone());
+        assert_eq!(after.failed_attempts, MAX_UNLOCK_ATTEMPTS);
+        let left = after.wait_left(SystemTime::now()).unwrap();
+        assert!(left > Duration::from_secs(25) && left <= Duration::from_secs(30), "{left:?}");
+        let restarted = Mutex::new(after);
+        let mut ran = false;
+        assert!(limited(&restarted, || {
+            ran = true;
+            Ok(())
+        })
+        .is_err());
+        assert!(!ran);
+
+        restarted.lock().unwrap().locked_until = Some(SystemTime::now() - Duration::from_secs(1));
+        assert_eq!(limited(&restarted, || Ok(())), Ok(()));
+        let cleared = UnlockRateLimit::restored(file.clone());
+        assert_eq!((cleared.failed_attempts, cleared.locked_until), (0, None));
+
+        std::fs::write(&file, b"not json").unwrap();
+        assert_eq!(UnlockRateLimit::restored(file).failed_attempts, 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn miss() -> Result<(), String> {
@@ -2057,7 +2155,7 @@ mod tests {
         assert!(!ran);
         assert!(blocked.unwrap_err().starts_with("Too many failed attempts"));
 
-        limit.lock().unwrap().locked_until = Some(Instant::now() - Duration::from_secs(1));
+        limit.lock().unwrap().locked_until = Some(SystemTime::now() - Duration::from_secs(1));
         assert_eq!(limited(&limit, miss).err(), Some(too_many(60)));
     }
 
@@ -2069,7 +2167,7 @@ mod tests {
         }
         assert_eq!(limited(&limit, || Ok(7)), Ok(7));
         assert_eq!(limit.lock().unwrap().failed_attempts, 0);
-        assert_eq!(unlock_status_of(&limit.lock().unwrap(), Instant::now()).attempts_left, 5);
+        assert_eq!(unlock_status_of(&limit.lock().unwrap(), SystemTime::now()).attempts_left, 5);
     }
 
     fn sealed_under(password: &str, wallets: &[WalletEntry]) -> Vault {
@@ -2138,7 +2236,7 @@ mod tests {
             .is_some_and(|e| e.starts_with("Too many failed attempts")));
         assert_eq!(std::fs::read(path).unwrap(), before);
 
-        limit.lock().unwrap().locked_until = Some(Instant::now() - Duration::from_secs(1));
+        limit.lock().unwrap().locked_until = Some(SystemTime::now() - Duration::from_secs(1));
         assert_eq!(guess(&limit, "right password"), Ok(()));
         assert_eq!(limit.lock().unwrap().failed_attempts, 0);
     }
@@ -2147,8 +2245,9 @@ mod tests {
     fn creating_another_wallet_counts_password_guesses() {
         let (dir, path, _) = vault_with_wallet("limit-create");
         assert_guesses_are_limited(&path, |limit, password| {
-            add_created_wallet(&path, limit, password, false).map(|(wallets, made)| {
+            add_created_wallet(&path, limit, password, false).map(|wallets| {
                 assert_eq!(wallets.len(), 2);
+                let made = wallets.last().unwrap();
                 assert!(made.needs_backup && made.is_active);
             })
         });
@@ -2159,8 +2258,9 @@ mod tests {
     fn deriving_an_account_counts_password_guesses() {
         let (dir, path, wallet) = vault_with_wallet("limit-derive");
         assert_guesses_are_limited(&path, |limit, password| {
-            derive_account_at(&path, limit, &wallet.id, password, 1, false).map(|(wallets, made)| {
+            derive_account_at(&path, limit, &wallet.id, password, 1, false).map(|wallets| {
                 assert_eq!(wallets.len(), 2);
+                let made = wallets.last().unwrap();
                 assert_eq!(made.source, "derived");
                 assert_eq!(made.needs_backup, wallet.needs_backup);
             })
@@ -2273,8 +2373,16 @@ mod tests {
         *IDLE.lock().unwrap_or_else(|e| e.into_inner()) = next;
     }
 
+    fn cached<T>(f: impl FnOnce(&[WalletEntry]) -> Result<T, String>) -> Result<T, String> {
+        wallets_or(|_| Err("no vault".to_string()), |list, _| f(list))
+    }
+
+    fn session_password() -> Option<String> {
+        SESSION_PASSWORD.lock().unwrap().as_deref().cloned()
+    }
+
     fn unlocked(w: &WalletEntry) -> bool {
-        cached_wallets_or(|_| Err("no vault".to_string())).is_ok_and(|list| list.iter().any(|x| x.id == w.id))
+        cached(|list| Ok(list.iter().any(|x| x.id == w.id))).unwrap_or(false)
     }
 
     #[test]
@@ -2297,17 +2405,16 @@ mod tests {
         let w = seeded_wallet([7u8; 32], true);
         let now = SystemTime::now();
         forget_session();
-        start_session("pw".to_string());
-        update_wallet_cache(&[w.clone()]);
+        start_session("pw".to_string().into());
+        set_wallet_cache(vec![w.clone()]);
         set_idle(idle(Some(15), 14, None, now));
         assert!(unlocked(&w));
-        assert_eq!(get_session_password(), Ok("pw".to_string()));
+        assert_eq!(session_password().as_deref(), Some("pw"));
 
         set_idle(idle(Some(15), 16, None, now));
-        assert_eq!(cached_wallets_or(|_| Err("no vault".to_string())).err(), Some(LOCKED.to_string()));
+        assert_eq!(cached(|_| Ok(())).err(), Some(LOCKED.to_string()));
         assert!(WALLET_CACHE.lock().unwrap().is_none());
         assert!(SESSION_PASSWORD.lock().unwrap().is_none());
-        assert_eq!(get_session_password(), Err(LOCKED.to_string()));
         set_idle(Idle { limit: Some(DEFAULT_IDLE_LIMIT), active_at: None, working_until: None });
     }
 
@@ -2317,8 +2424,8 @@ mod tests {
         let w = seeded_wallet([8u8; 32], true);
         let now = SystemTime::now();
         forget_session();
-        start_session("pw".to_string());
-        update_wallet_cache(&[w.clone()]);
+        start_session("pw".to_string().into());
+        set_wallet_cache(vec![w.clone()]);
 
         set_idle(idle(None, 9000, None, now));
         assert!(unlocked(&w));
@@ -2335,8 +2442,8 @@ mod tests {
         let w = seeded_wallet([9u8; 32], true);
         let now = SystemTime::now();
         forget_session();
-        start_session("pw".to_string());
-        update_wallet_cache(&[w.clone()]);
+        start_session("pw".to_string().into());
+        set_wallet_cache(vec![w.clone()]);
 
         set_idle(idle(Some(15), 14, None, now));
         assert_eq!(report_idle(15, true, false, now), Ok(()));
@@ -2369,7 +2476,7 @@ mod tests {
         assert!(state.ctx.lock().unwrap().fp.is_none());
 
         state.ctx.lock().unwrap().fp = Some("fp".to_string());
-        start_session("pw".to_string());
+        start_session("pw".to_string().into());
         set_idle(idle(Some(1), 2, None, SystemTime::now()));
         assert_eq!(lock_if_idle(), Err(LOCKED.to_string()));
         assert!(state.ctx.lock().unwrap().fp.is_none());
@@ -2380,15 +2487,13 @@ mod tests {
     fn the_session_gives_a_seed_only_while_unlocked() {
         let _session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
         let w = seeded_wallet([42u8; 32], true);
-        let seed = || {
-            cached_wallets_or(|_| Err("no vault".to_string()))
-                .and_then(|list| wallet_seed(&list, &w.id, &w.address))
-        };
-        clear_wallet_cache();
+        let seed = || cached(|list| wallet_seed(list, &w.id, &w.address));
+        forget_session();
         assert_eq!(seed(), Err("Wallet is locked".to_string()));
-        update_wallet_cache(&[w.clone()]);
+        start_session("pw".to_string().into());
+        set_wallet_cache(vec![w.clone()]);
         assert_eq!(seed(), Ok([42u8; 32]));
-        clear_wallet_cache();
+        forget_session();
         assert_eq!(seed(), Err("Wallet is locked".to_string()));
     }
 
@@ -2402,19 +2507,17 @@ mod tests {
         let watch = watch_entry();
         let scan = |id: &str, address: &str| {
             crate::pvac::stealth::match_for_wallet(
-                || {
-                    cached_wallets_or(|_| Err("no vault".to_string()))
-                        .and_then(|list| wallet_seed(&list, id, address))
-                },
+                || cached(|list| wallet_seed(list, id, address)),
                 &outputs,
             )
             .map(|found| found.len())
         };
         let mismatch = Err("Wallet does not match the expected address".to_string());
         let locked = Err("Wallet is locked".to_string());
-        clear_wallet_cache();
+        forget_session();
         assert_eq!(scan(&w.id, &w.address), locked);
-        update_wallet_cache(&[w.clone(), other.clone(), watch.clone()]);
+        start_session("pw".to_string().into());
+        set_wallet_cache(vec![w.clone(), other.clone(), watch.clone()]);
         assert_eq!(scan(&w.id, &w.address), Ok(13));
         assert_eq!(scan(&other.id, &other.address), Ok(0));
         assert_eq!(scan(&w.id, &other.address), mismatch);
@@ -2426,7 +2529,7 @@ mod tests {
             scan(&watch.id, &watch.address),
             Err("No private key for this wallet".to_string())
         );
-        clear_wallet_cache();
+        forget_session();
         assert_eq!(scan(&w.id, &w.address), locked);
     }
 
@@ -2471,15 +2574,16 @@ mod tests {
         seen.secrets.wallets(&[created.clone()]);
         seen.see("wallet_create", &created_wallet_json(&created));
 
-        let (wallets, added) = add_created_wallet(&path, &limit, PASSWORD, false).unwrap();
+        let wallets = add_created_wallet(&path, &limit, PASSWORD, false).unwrap();
         seal_apart_from_the_shared_key_cache(&wallets);
         seen.secrets.wallets(&wallets);
-        seen.see("wallet_create_additional", &created_wallet_json(&added));
+        let added_id = wallets.last().unwrap().id.clone();
+        seen.see("wallet_create_additional", &created_wallet_json(wallets.last().unwrap()));
 
-        let (wallets, derived) = derive_account_at(&path, &limit, &phrase_id, PASSWORD, 1, false).unwrap();
+        let wallets = derive_account_at(&path, &limit, &phrase_id, PASSWORD, 1, false).unwrap();
         seal_apart_from_the_shared_key_cache(&wallets);
         seen.secrets.wallets(&wallets);
-        seen.see("wallet_derive_account", &created_wallet_json(&derived));
+        seen.see("wallet_derive_account", &created_wallet_json(wallets.last().unwrap()));
         for id in [&phrase_id, &key_id] {
             let again = derive_account_at(&path, &limit, id, PASSWORD, 1, false);
             seen.see("wallet_derive_account", &again.map(|_| ()));
@@ -2493,7 +2597,7 @@ mod tests {
         let refused = open_limited_at(&path, &limit, "wrong password").map(drop);
         seen.see("wallet_unlock", &refused);
         seen.see("wallet_verify_password", &refused);
-        seen.see("wallet_unlock_status", &unlock_status_of(&limit.lock().unwrap(), Instant::now()));
+        seen.see("wallet_unlock_status", &unlock_status_of(&limit.lock().unwrap(), SystemTime::now()));
         let opened = open_limited_at(&path, &limit, PASSWORD);
         seen.see("wallet_verify_password", &opened.as_ref().map(drop));
         let mut wallets = opened.unwrap();
@@ -2517,7 +2621,7 @@ mod tests {
         seen.see("wallet_sign_transaction", &sign_with_wallet(&wallets, "missing", ""));
         seen.see("wallet_import_address", &watch_wallet_json(&watch_entry()));
 
-        seen.see("wallet_mark_backed_up", &mark_phrase_backed_up(&mut wallets, &added.id));
+        seen.see("wallet_mark_backed_up", &mark_phrase_backed_up(&mut wallets, &added_id));
         seen.see("wallet_mark_backed_up", &wallets_to_json(&wallets));
         seen.see("wallet_mark_backed_up", &mark_phrase_backed_up(&mut wallets, "missing"));
 
@@ -2606,7 +2710,7 @@ mod tests {
             let path = dir.join("first-run.json");
             let limit = fresh_limit();
             limit.lock().unwrap().failed_attempts = MAX_UNLOCK_ATTEMPTS;
-            limit.lock().unwrap().locked_until = Some(Instant::now() + Duration::from_secs(30));
+            limit.lock().unwrap().locked_until = Some(SystemTime::now() + Duration::from_secs(30));
 
             let wallets = add_imported_wallet(&path, &limit, entry, "right password", false).unwrap();
             assert_eq!(wallets.len(), 1);

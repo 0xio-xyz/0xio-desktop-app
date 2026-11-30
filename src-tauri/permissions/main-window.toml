@@ -17,6 +17,7 @@ permissions = [
   "allow-circle-read-picked",
   "allow-nft-fetch",
   "allow-node-rpc-post",
+  "allow-ai-allow-endpoint",
   "allow-pvac-init-wallet",
   "allow-pvac-destroy",
   "allow-pvac-encrypt",

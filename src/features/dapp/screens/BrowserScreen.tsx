@@ -1424,8 +1424,8 @@ export default function BrowserScreen() {
             // oct:// site could read another's storage.
             sandbox={
               isStagedFrameUrl(url)
-                ? "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
-                : "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
+                ? "allow-scripts allow-forms allow-popups"
+                : "allow-scripts allow-same-origin allow-forms allow-popups"
             }
             allow="clipboard-write"
             key={url}

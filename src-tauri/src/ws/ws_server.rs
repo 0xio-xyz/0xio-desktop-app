@@ -1104,6 +1104,7 @@ pub fn ws_pair_set_settings(
     let settings = with_store(&state, |s| {
         if let Some(on) = allow_legacy {
             s.settings.allow_legacy = on;
+            s.settings.legacy_chosen = true;
         }
         if let Some(days) = forget_after_days {
             s.settings.forget_after_days = days;
@@ -1190,36 +1191,26 @@ fn check_bound(slot: &PvacSlot, bound: Option<&str>, msg: &Value) -> Result<(), 
 fn handle_request(state: &AppState, method: &str, msg: &Value, bound: Option<&str>) -> Value {
     match method {
         "init" => {
-            // `master` (sha256-labeled wallet key) keeps the signing key out of this process;
-            // `seed` is the raw key sent by extensions before 2.5.6.
-            let (field, is_master) = if msg.get("master").is_some() {
-                ("master", true)
-            } else {
-                ("seed", false)
-            };
-            let arr = match msg.get(field).and_then(|v| v.as_array()) {
+            // `master` (sha256-labeled wallet key) keeps the signing key out of this process; the
+            // raw `seed` of extensions before 2.5.6 is refused.
+            use zeroize::Zeroize;
+            let arr = match msg.get("master").and_then(|v| v.as_array()) {
                 Some(arr) => arr,
-                None => return json!({ "error": format!("{} must be an array of bytes", field) }),
+                None => return json!({ "error": "master must be an array of bytes" }),
             };
             if arr.len() < 32 {
-                return json!({ "error": format!("{} must be at least 32 bytes", field) });
+                return json!({ "error": "master must be at least 32 bytes" });
             }
-            let mut key = [0u8; 32];
+            let mut master = [0u8; 32];
             for (i, v) in arr.iter().take(32).enumerate() {
                 match v.as_u64() {
-                    Some(n) if n <= 255 => key[i] = n as u8,
+                    Some(n) if n <= 255 => master[i] = n as u8,
                     _ => {
-                        return json!({ "error": format!("{}[{}] must be a number 0-255", field, i) })
+                        master.zeroize();
+                        return json!({ "error": format!("master[{}] must be a number 0-255", i) });
                     }
                 }
             }
-            use zeroize::Zeroize;
-            let mut master = if is_master {
-                key
-            } else {
-                pvac_rs::crypto::keygen::master_seed(&key)
-            };
-            key.zeroize();
             let fp = context_fingerprint(&master);
             let (ctx, ms) = pvac_handler::Context::from_master(&master);
             master.zeroize();
@@ -1238,12 +1229,7 @@ fn handle_request(state: &AppState, method: &str, msg: &Value, bound: Option<&st
                 Ok(mut guard) => guard.set(fp.clone(), ctx),
                 Err(e) => e.into_inner().set(fp.clone(), ctx),
             }
-            tlog!(
-                "[ws_server] init done in {}ms (threads={}, from={})",
-                ms,
-                num_threads,
-                field
-            );
+            tlog!("[ws_server] init done in {}ms (threads={})", ms, num_threads);
             json!({ "ready": true, "init_ms": ms, "threads": num_threads, "pubkey_fp": pubkey_fp, "ctx": fp })
         }
 
@@ -1455,6 +1441,14 @@ mod tests {
         assert!(!held_by_paired(&state, 1));
         lock(&state.ws_conns).remove(&1);
         assert!(!held_by_paired(&state, 2));
+    }
+
+    #[test]
+    fn init_takes_only_a_master_never_a_raw_seed() {
+        let state = AppState::new();
+        let reply = handle_request(&state, "init", &json!({ "seed": vec![1u8; 32] }), None);
+        assert_eq!(reply["error"], "master must be an array of bytes");
+        assert!(lock(&state.ws_ctx).fp.is_none());
     }
 
     mod relay {

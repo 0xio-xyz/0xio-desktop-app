@@ -2,10 +2,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
   bodies: [] as any[],
+  allowed: [] as unknown[],
   reply: "",
   info: vi.fn(),
 }));
 
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async (cmd: string, args: unknown) => {
+    m.allowed.push([cmd, args]);
+  }),
+}));
 vi.mock("@tauri-apps/plugin-http", () => ({
   fetch: vi.fn(async (_url: string, init: { body: string }) => {
     m.bodies.push(JSON.parse(init.body));
@@ -64,6 +70,7 @@ const history: ChatMessage[] = [
 
 beforeEach(() => {
   m.bodies.length = 0;
+  m.allowed.length = 0;
   m.info.mockClear();
 });
 
@@ -170,6 +177,9 @@ describe("openai-compatible requests", () => {
     for (const p of ["openai", "groq", "openrouter", "ollama", "lmstudio", "custom"] as const) {
       await chatWithAI(history, cfg(p), { sourceCode: "", language: "aml", onDelta: () => {} });
     }
+    expect(m.allowed).toEqual([
+      ["ai_allow_endpoint", { url: "https://example.test/v1/chat/completions" }],
+    ]);
     const opts = m.bodies.map((b) => b.stream_options);
     expect(opts).toEqual([
       { include_usage: true },

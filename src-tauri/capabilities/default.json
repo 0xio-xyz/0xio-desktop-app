@@ -23,22 +23,31 @@
       "identifier": "http:default",
       "allow": [
         {
-          "url": "https://*"
+          "url": "https://raw.githubusercontent.com"
         },
         {
-          "url": "https://*:*"
+          "url": "https://cdn.jsdelivr.net"
         },
         {
-          "url": "http://localhost"
+          "url": "https://indexer.0xio.xyz"
         },
         {
-          "url": "http://localhost:*"
+          "url": "https://api.openai.com"
         },
         {
-          "url": "http://127.0.0.1"
+          "url": "https://api.anthropic.com"
         },
         {
-          "url": "http://127.0.0.1:*"
+          "url": "https://api.groq.com"
+        },
+        {
+          "url": "https://openrouter.ai"
+        },
+        {
+          "url": "http://localhost:11434"
+        },
+        {
+          "url": "http://localhost:1234"
         }
       ]
     },

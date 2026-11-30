@@ -9,7 +9,7 @@ mod wallet;
 mod ws;
 
 use guard::ipc_guard;
-use net::{nft_fetch, node_rpc};
+use net::{ai_endpoint, nft_fetch, node_rpc};
 use pvac::{proof_pool, pvac_commands, stealth};
 use sites::{circle_pick, frame_protocol, site_frames, site_notify, site_relay};
 use system::{autostart, log_file, single_instance, tray, window_look, workspace_commands};
@@ -343,6 +343,7 @@ pub fn run() {
             circle_pick::circle_read_picked,
             nft_fetch::nft_fetch,
             node_rpc::node_rpc_post,
+            ai_endpoint::ai_allow_endpoint,
             pvac_commands::pvac_init_wallet,
             pvac_commands::pvac_destroy,
             pvac_commands::pvac_encrypt,
@@ -499,6 +500,16 @@ pub fn run() {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
+            let main = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == "main")
+                .ok_or("main window config missing")?;
+            tauri::WebviewWindowBuilder::from_config(&handle, main)?
+                .on_new_window(dapp::window::popups_to_browser(handle.clone()))
+                .build()?;
             let state_for_tray = app_state.clone();
             let state_for_ws = app_state.clone();
 

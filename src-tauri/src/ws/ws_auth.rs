@@ -513,20 +513,52 @@ fn ninety() -> u32 {
 /// The user's choices for the local WebSocket, kept with the pairings so the server reads them
 /// before any window opens.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(from = "StoredSettings")]
 pub struct PairSettings {
-    #[serde(default = "yes")]
     pub allow_legacy: bool,
-    #[serde(default = "ninety")]
+    pub legacy_chosen: bool,
     pub forget_after_days: u32,
-    #[serde(default = "yes")]
     pub notify_sites: bool,
-    #[serde(default = "yes")]
     pub direct_sites: bool,
+}
+
+/// Stores from before 0.7.4 saved `allow_legacy: true` without the user picking it, so only a
+/// choice made since then turns legacy calls on.
+#[derive(Deserialize)]
+struct StoredSettings {
+    #[serde(default)]
+    allow_legacy: bool,
+    #[serde(default)]
+    legacy_chosen: bool,
+    #[serde(default = "ninety")]
+    forget_after_days: u32,
+    #[serde(default = "yes")]
+    notify_sites: bool,
+    #[serde(default = "yes")]
+    direct_sites: bool,
+}
+
+impl From<StoredSettings> for PairSettings {
+    fn from(s: StoredSettings) -> Self {
+        Self {
+            allow_legacy: s.allow_legacy && s.legacy_chosen,
+            legacy_chosen: s.legacy_chosen,
+            forget_after_days: s.forget_after_days,
+            notify_sites: s.notify_sites,
+            direct_sites: s.direct_sites,
+        }
+    }
 }
 
 impl Default for PairSettings {
     fn default() -> Self {
-        Self { allow_legacy: true, forget_after_days: 90, notify_sites: true, direct_sites: true }
+        Self {
+            allow_legacy: false,
+            legacy_chosen: false,
+            forget_after_days: 90,
+            notify_sites: true,
+            direct_sites: true,
+        }
     }
 }
 
@@ -1553,11 +1585,17 @@ mod tests {
     }
 
     #[test]
-    fn settings_default_to_legacy_on_ninety_days_and_notifications_on() {
+    fn settings_default_to_legacy_off_ninety_days_and_notifications_on() {
         let store: PairStore = serde_json::from_str(r#"{"desktop_id":"","extensions":[],"natives":[]}"#).unwrap();
         assert_eq!(
             store.settings,
-            PairSettings { allow_legacy: true, forget_after_days: 90, notify_sites: true, direct_sites: true }
+            PairSettings {
+                allow_legacy: false,
+                legacy_chosen: false,
+                forget_after_days: 90,
+                notify_sites: true,
+                direct_sites: true
+            }
         );
         let partial: PairStore = serde_json::from_str(r#"{"settings":{"allow_legacy":false}}"#).unwrap();
         assert!(!partial.settings.allow_legacy);
@@ -1568,6 +1606,19 @@ mod tests {
         assert!(!off.settings.direct_sites);
         assert_eq!(PairSettings { forget_after_days: 0, ..PairSettings::default() }.window(), None);
         assert_eq!(PairSettings::default().window(), Some(90 * DAY_S));
+    }
+
+    #[test]
+    fn legacy_stays_on_only_when_the_user_turned_it_on() {
+        let before: PairStore = serde_json::from_str(r#"{"settings":{"allow_legacy":true,"forget_after_days":30}}"#).unwrap();
+        assert!(!before.settings.allow_legacy, "a store from before 0.7.4 saved the old default");
+        assert_eq!(before.settings.forget_after_days, 30);
+        let chosen: PairStore =
+            serde_json::from_str(r#"{"settings":{"allow_legacy":true,"legacy_chosen":true}}"#).unwrap();
+        assert!(chosen.settings.allow_legacy);
+        let saved = serde_json::to_string(&chosen).unwrap();
+        let again: PairStore = serde_json::from_str(&saved).unwrap();
+        assert_eq!(again.settings, chosen.settings);
     }
 
     #[test]

@@ -49,7 +49,7 @@ Each claim is kept per network and address (`claimLedger.ts`).
 
 ## Proofs for the 0xio extension
 
-A paired 0xio extension sends its proof work here instead of running it in the browser. It sends its own PVAC seed (`init`), never a signing key, and only after both sides proved the pairing. The extension's context is kept apart from the app's own. Extensions 3.0.3 and older, which cannot pair, may still run their proof calls while Settings, Paired apps, Allow older extensions without pairing is on (the default). See [sites.md](sites.md).
+A paired 0xio extension sends its proof work here instead of running it in the browser. It sends its own PVAC seed (`init`), never a signing key, and only after both sides proved the pairing. The extension's context is kept apart from the app's own. Extensions 3.0.3 and older, which cannot pair, may still run their proof calls while Settings, Paired apps, Allow older extensions without pairing is on (off by default). See [sites.md](sites.md).
 
 ## Rules
 

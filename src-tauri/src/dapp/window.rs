@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use tauri::webview::PageLoadEvent;
+use tauri::webview::{NewWindowFeatures, NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Emitter, Manager, Webview, WebviewUrl, WebviewWindowBuilder};
 
 use crate::dapp::provider::provider_script;
@@ -53,6 +53,30 @@ fn slug(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
+}
+
+fn opens_outside(url: &url::Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+}
+
+/// A page never gets a window of its own in the app: an http(s) popup goes to the system browser
+/// and anything else is dropped. Set on every webview that can show a site.
+pub(crate) fn popups_to_browser(
+    app: AppHandle,
+) -> impl Fn(url::Url, NewWindowFeatures) -> NewWindowResponse<tauri::Wry> + Send + 'static {
+    move |url, _| {
+        if opens_outside(&url) {
+            use tauri_plugin_shell::ShellExt;
+            #[allow(deprecated)]
+            let opened = app.shell().open(url.as_str(), None);
+            if let Err(e) = opened {
+                tlog!("[0xio-desktop] popup not opened in the browser: {e}");
+            }
+        } else {
+            tlog!("[0xio-desktop] popup refused: {} link", url.scheme());
+        }
+        NewWindowResponse::Deny
+    }
 }
 
 fn page_gone(app: &AppHandle, label: &str) {
@@ -125,6 +149,7 @@ pub async fn dapp_open_window(
         .min_inner_size(420.0, 320.0)
         .center()
         .initialization_script(provider_script())
+        .on_new_window(popups_to_browser(handle.clone()))
         .on_page_load(|w, payload| {
             if payload.event() == PageLoadEvent::Started {
                 page_gone(w.app_handle(), w.label());
@@ -209,7 +234,7 @@ pub async fn dapp_emit_event(
 
 #[cfg(test)]
 mod tests {
-    use super::{circle_site, delivers, resolve_site, Bound};
+    use super::{circle_site, delivers, opens_outside, resolve_site, Bound};
 
     fn site(url: &str, bound: Option<&Bound>) -> Option<String> {
         resolve_site(&url.parse().unwrap(), bound)
@@ -289,6 +314,24 @@ mod tests {
         assert!(!delivers(&allowed, "https://b.example"));
         assert!(!delivers(&allowed, "http://a.example"));
         assert!(!delivers(&allowed, "https://a.example:8443"));
+    }
+
+    #[test]
+    fn only_a_web_popup_leaves_for_the_browser() {
+        for url in ["https://a.example/login?next=/", "http://localhost:8080/cb"] {
+            assert!(opens_outside(&url.parse().unwrap()), "{url}");
+        }
+        for url in [
+            "oxioframe://localhost/abc",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "about:blank",
+            "tauri://localhost/",
+            "mailto:a@b.example",
+        ] {
+            assert!(!opens_outside(&url.parse().unwrap()), "{url}");
+        }
     }
 
     #[test]

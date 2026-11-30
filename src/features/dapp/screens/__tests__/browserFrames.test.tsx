@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "src/lib/router";
 
 const ORIGIN = "http://127.0.0.1:49731";
-const SANDBOXED = "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox";
+const SANDBOXED = "allow-scripts allow-forms allow-popups";
 const CIRCLE = `oct${"C".repeat(44)}`;
 
 const m = vi.hoisted(() => ({
@@ -168,6 +168,7 @@ describe("browser frames", () => {
     show("https://dapp.example/");
     await waitFor(() => expect(frame()?.getAttribute("src")).toBe("https://dapp.example/"));
     expect(frame()!.getAttribute("sandbox")).toContain("allow-same-origin");
+    expect(frame()!.getAttribute("sandbox")).not.toContain("escape-sandbox");
     cleanup();
 
     show(`oct://${CIRCLE}/index.html`);

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { logger } from "src/lib/logger";
 import {
@@ -111,6 +112,11 @@ export function endpointBase(endpoint: string): string {
   const t = endpoint.trim().replace(/\/+$/, "");
   const withScheme = /^https?:\/\//i.test(t) ? t : `http://${t}`;
   return withScheme.replace(/\/chat\/completions$/, "");
+}
+
+/** The app's http scope holds fixed hosts only; the core adds a custom endpoint's origin. */
+export function allowEndpoint(url: string): Promise<void> {
+  return invoke("ai_allow_endpoint", { url });
 }
 
 export function modelsRequest(
@@ -256,6 +262,7 @@ async function load(src: ReturnType<typeof catalogSources>[number], force: boole
   const timer = setTimeout(() => ctl.abort(), local ? LOCAL_TIMEOUT_MS : KEYED_TIMEOUT_MS);
   try {
     const req = modelsRequest(src.provider, src.apiKey, src.endpoint);
+    if (src.provider === "custom") await allowEndpoint(req.url);
     const res = await tauriFetch(req.url, {
       method: "GET",
       headers: req.headers,

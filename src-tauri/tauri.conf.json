@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "0xio Desktop",
         "width": 960,
         "height": 680,
@@ -55,6 +56,9 @@
     "createUpdaterArtifacts": true
   },
   "plugins": {
+    "http": {
+      "scopeRedirects": true
+    },
     "updater": {
       "endpoints": [
         "https://0xio.xyz/api/updates?target={{target}}&arch={{arch}}&current_version={{current_version}}"
