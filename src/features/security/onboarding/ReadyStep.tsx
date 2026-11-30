@@ -1,50 +1,86 @@
+import React from "react";
 import { useTranslation } from "src/i18n/react";
-import Mascot from "src/shared/ui/Mascot";
 import WalletAvatar from "src/shared/ui/WalletAvatar";
+import { middleCut } from "src/features/security/onboarding/StepParts";
 import {
-  FlowHero,
-  FlowLayout,
-  InfoRow,
-  PrimaryButton,
-  middleCut,
-} from "src/features/security/onboarding/StepParts";
+  Btn,
+  Mark,
+  PATHS,
+  StepPane,
+  SwitchRow,
+  useUnit,
+} from "src/features/security/onboarding/ui";
 
 export default function ReadyStep({
   name,
   address,
   viewOnly,
+  sealable,
+  sealed,
+  onSeal,
+  sealRef,
+  busy,
+  error,
   onOpen,
 }: {
   name: string;
   address: string;
   viewOnly: boolean;
+  sealable: boolean;
+  sealed: boolean;
+  onSeal: () => void;
+  sealRef: React.Ref<HTMLButtonElement>;
+  busy: boolean;
+  error: string;
   onOpen: () => void;
 }) {
   const { t } = useTranslation();
+  const unit = useUnit();
   return (
-    <FlowLayout
-      footer={<PrimaryButton onClick={onOpen}>{t("addWallet.openWallet")}</PrimaryButton>}
-    >
-      <FlowHero art={<Mascot id="ready" phase="up" size={80} />} title={t("addWallet.readyTitle")}>
-        <div className="mt-6 rounded-2xl bg-surface-card px-4">
-          <InfoRow label={t("addWallet.nameRow")}>
-            <span className="truncate text-content font-medium">{name}</span>
-          </InfoRow>
-          <InfoRow label="Octra">
-            <span title={address} className="flex items-center gap-2 min-w-0">
-              <WalletAvatar address={address} size={20} />
-              <span className="font-mono text-meta text-content whitespace-nowrap">
-                {middleCut(address)}
-              </span>
-            </span>
-          </InfoRow>
-          {viewOnly && (
-            <InfoRow label={t("addWallet.accessRow")}>
-              <span className="text-content font-medium">{t("addWallet.kindViewOnly")}</span>
-            </InfoRow>
-          )}
+    <StepPane
+      center
+      hero={
+        <div className="hero plain">
+          <Mark size={Math.round(unit * 5.7)} />
         </div>
-      </FlowHero>
-    </FlowLayout>
+      }
+      title={t("addWallet.readyTitle")}
+      foot={
+        <Btn onClick={onOpen} busy={busy} disabled={busy}>
+          {t("addWallet.openWallet")}
+        </Btn>
+      }
+    >
+      <div className="info">
+        <div className="ir">
+          <span>{t("addWallet.nameRow")}</span>
+          <b>
+            <span className="nm">{name}</span>
+            {viewOnly && <span className="tag">{t("onboarding.card.viewOnly")}</span>}
+          </b>
+        </div>
+        <div className="ir">
+          <span>Octra</span>
+          <b title={address}>
+            <WalletAvatar address={address} size={Math.round(unit * 1.6)} />
+            <span className="mono">{middleCut(address)}</span>
+          </b>
+        </div>
+      </div>
+      {sealable && (
+        <div className="rows mt">
+          <SwitchRow
+            icon={PATHS.lock}
+            label={t("addWallet.sealTitle")}
+            on={sealed}
+            onToggle={onSeal}
+            buttonRef={sealRef}
+          />
+        </div>
+      )}
+      <p className="note neg" aria-live="polite">
+        {error}
+      </p>
+    </StepPane>
   );
 }

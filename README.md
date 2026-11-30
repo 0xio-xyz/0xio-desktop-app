@@ -51,6 +51,7 @@ The checks to run before a pull request are in [CONTRIBUTING.md](CONTRIBUTING.md
 - **Sites from any browser:** websites sign here through the paired 0xio extension or straight from their own `https` origin over `ws://127.0.0.1:19345`. Every request is reviewed in the menu bar.
 - **In-app browser and Circles:** dApps in a built-in browser or their own windows, and on-chain `oct://` sites (Octra Circles) with publishing of your own.
 - **Contracts:** an editor for AML contracts with files on disk, build, audit, deploy and call, an assistant with your own model keys, and a contracts list.
+- **First run:** create a wallet (password, the recovery phrase held to show, Touch ID or Windows Hello, an optional seal) or import one from a phrase, a private key or an address, beside a small tour of the app.
 - **Wallet:** several wallets (create, import, derive, watch-only), send to one or many, history per network, NFTs, ONS names on devnet, an address book and a notification centre.
 - **Touch ID and Windows Hello:** unlock with a fingerprint; on macOS the password sits in a keychain item only a current fingerprint opens.
 - **Localized:** English, Indonesian, Chinese, Japanese and Korean.

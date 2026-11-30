@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import { useNavigate } from "src/lib/router";
 import { flushSync } from "react-dom";
 import { useTranslation } from "src/i18n/react";
@@ -6,36 +6,28 @@ import { useWallet, type WalletData } from "src/contexts/useWallet";
 import { walletBridge } from "src/services/wallet/walletBridge";
 import { biometricService } from "src/services/wallet/biometricService";
 import useMountEffect from "src/hooks/ui/useMountEffect";
-import BrandPanel from "src/features/security/onboarding/BrandPanel";
+import "src/css/onboarding.css";
+import Story, { type SetupCard } from "src/features/security/onboarding/Story";
 import ChooseStep from "src/features/security/onboarding/ChooseStep";
-import AdvancedStep from "src/features/security/onboarding/AdvancedStep";
 import SecretStep, { type FoundWallet } from "src/features/security/onboarding/SecretStep";
 import PasswordStep from "src/features/security/onboarding/PasswordStep";
+import PhraseStep from "src/features/security/onboarding/PhraseStep";
 import BiometricStep from "src/features/security/onboarding/BiometricStep";
-import SealedPhraseStep from "src/features/security/onboarding/SealedPhraseStep";
 import ReadyStep from "src/features/security/onboarding/ReadyStep";
-import { AsideButton, StepHeader } from "src/features/security/onboarding/StepParts";
+import SealScreen from "src/features/security/onboarding/SealScreen";
+import { Header } from "src/features/security/onboarding/ui";
 import { biometricLabel } from "src/features/security/onboarding/biometricLabel";
 import { authErrorText } from "src/features/security/components/PhraseReveal";
 import { logger } from "src/lib/logger";
 
-type Flow = "choose" | "advanced" | "create" | "import" | "watch";
-type StepId = "secret" | "password" | "confirm" | "biometric" | "phrase" | "ready";
+type Flow = "choose" | "create" | "import";
+type StepId = "secret" | "password" | "confirm" | "phrase" | "biometric" | "ready";
 
-/** A sealed wallet's phrase can only be shown before the seal, so it is shown once right before ready. */
-function stepsFor(
-  flow: Exclude<Flow, "choose" | "advanced">,
-  o: { biometric: boolean; sealed: boolean; found: FoundWallet | null },
-): StepId[] {
-  if (flow === "watch" || o.found?.kind === "address") return ["secret", "ready"];
-  const protect: StepId[] = [
-    "password",
-    "confirm",
-    ...(o.biometric ? (["biometric"] as StepId[]) : []),
-  ];
-  if (flow === "create")
-    return [...protect, ...(o.sealed ? (["phrase"] as StepId[]) : []), "ready"];
-  return ["secret", ...protect, "ready"];
+/** The wallet is saved on Confirm; every step after it is one way. */
+function stepsFor(flow: Exclude<Flow, "choose">, biometric: boolean): StepId[] {
+  const bio: StepId[] = biometric ? ["biometric"] : [];
+  if (flow === "create") return ["password", "confirm", "phrase", ...bio, "ready"];
+  return ["secret", "password", "confirm", ...bio, "ready"];
 }
 
 const messageOf = (err: unknown, fallback: string) =>
@@ -44,10 +36,9 @@ const messageOf = (err: unknown, fallback: string) =>
 export default function OnboardingScreen() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { setIsInitialized, setIsLocked, setWallets, setActiveWallet } = useWallet();
+  const { wallets, setIsInitialized, setIsLocked, setWallets, setActiveWallet } = useWallet();
   const [flow, setFlow] = useState<Flow>("choose");
   const [at, setAt] = useState(0);
-  const [sealed, setSealed] = useState(false);
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const [secretText, setSecretText] = useState("");
@@ -56,8 +47,14 @@ export default function OnboardingScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [biometric, setBiometric] = useState(false);
-  const method = biometricLabel();
+  const [bioOn, setBioOn] = useState(false);
+  const [written, setWritten] = useState(false);
+  const [sealPick, setSealPick] = useState(false);
+  const [red, setRed] = useState(false);
+  const passwordApplied = useRef(false);
+  const sealSwitch = useRef<HTMLButtonElement>(null);
   const alive = useRef(true);
+  const method = biometricLabel();
 
   useMountEffect(() => {
     alive.current = true;
@@ -72,9 +69,9 @@ export default function OnboardingScreen() {
     };
   });
 
-  const steps =
-    flow === "choose" || flow === "advanced" ? [] : stepsFor(flow, { biometric, sealed, found });
+  const steps = flow === "choose" ? [] : stepsFor(flow, biometric);
   const step = steps[at];
+  const savedWallet = saved?.find((w) => w.is_active) ?? saved?.[0] ?? null;
 
   const start = (next: Flow) => {
     setFlow(next);
@@ -85,6 +82,11 @@ export default function OnboardingScreen() {
     setFound(null);
     setSaved(null);
     setError("");
+    setBioOn(false);
+    setWritten(false);
+    setSealPick(false);
+    setRed(false);
+    passwordApplied.current = false;
   };
 
   const go = (to: number) => {
@@ -93,10 +95,10 @@ export default function OnboardingScreen() {
   };
 
   const finish = useCallback(
-    (wallets: WalletData[]) => {
+    (list: WalletData[]) => {
       flushSync(() => {
-        setWallets(wallets);
-        setActiveWallet(wallets.find((w) => w.is_active) || wallets[0]);
+        setWallets(list);
+        setActiveWallet(list.find((w) => w.is_active) || list[0]);
         setIsInitialized(true);
         setIsLocked(false);
       });
@@ -105,61 +107,43 @@ export default function OnboardingScreen() {
     [setWallets, setActiveWallet, setIsInitialized, setIsLocked, navigate],
   );
 
-  const save = async (pw: string, secret: FoundWallet | null): Promise<WalletData[]> => {
-    if (saved) return saved;
-    let list: WalletData[];
-    if (flow === "create") {
-      // A sealed Create stays waiting for its seal in the vault until the phrase step is done,
-      // so a quit before that step brings the phrase back on the next launch.
-      list = [await walletBridge.create(pw, sealed)];
-      logger.info("onboarding", "wallet created");
-    } else if (secret?.kind === "address") {
-      list = [await walletBridge.importAddress(secret.address)];
-      logger.info("onboarding", "watch-only wallet added");
-    } else if (secret?.kind === "phrase") {
-      list = await walletBridge.importMnemonic(secret.words, pw);
-      logger.info("onboarding", "wallet imported from a recovery phrase");
-    } else if (secret?.kind === "key") {
-      list = [await walletBridge.importPrivateKey(secret.key, pw)];
-      logger.info("onboarding", "wallet imported from a private key");
-    } else {
-      throw new Error(t("wallet.importFailed"));
+  const save = async (): Promise<WalletData[]> => {
+    let list = saved;
+    if (!list) {
+      if (flow === "create") {
+        list = [await walletBridge.create(password, false)];
+        logger.info("onboarding", "wallet created");
+      } else if (found?.kind === "address") {
+        list = [await walletBridge.importAddress(found.address)];
+        logger.info("onboarding", "view-only wallet added");
+      } else if (found?.kind === "phrase") {
+        list = await walletBridge.importMnemonic(found.words, password);
+        passwordApplied.current = true;
+        logger.info("onboarding", "wallet imported from a recovery phrase");
+      } else if (found?.kind === "key") {
+        list = [await walletBridge.importPrivateKey(found.key, password)];
+        passwordApplied.current = true;
+        logger.info("onboarding", "wallet imported from a private key");
+      } else {
+        throw new Error(t("wallet.importFailed"));
+      }
+      if (flow === "create") passwordApplied.current = true;
+      setSaved(list);
     }
-    setSaved(list);
+    if (!passwordApplied.current) {
+      await walletBridge.setPassword(password);
+      passwordApplied.current = true;
+    }
     return list;
   };
 
-  const seal = async (list: WalletData[]) => {
-    await walletBridge.activateHellMode();
-    logger.info("onboarding", "sealed: phrase and key export off");
-    const sealedList = list.map((w) => ({ ...w, exportable: false, needs_backup: false }));
-    setSaved(sealedList);
-    return sealedList;
-  };
-
-  const saveAndContinue = async (useBiometric: boolean, secret = found) => {
+  const saveAndContinue = async () => {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      const list = await save(password, secret);
-      if (!alive.current) return;
-      if (useBiometric) {
-        try {
-          await biometricService.enable(password);
-        } catch {
-          if (alive.current) setError(t("addWallet.biometricFailed", { method }));
-          return;
-        }
-      }
-      const next = stepsFor(flow as "create" | "import" | "watch", {
-        biometric,
-        sealed,
-        found: secret,
-      });
-      if (sealed && secret?.kind !== "address" && flow === "import") await seal(list);
-      if (!alive.current) return;
-      setAt(next.indexOf(sealed && flow === "create" ? "phrase" : "ready"));
+      await save();
+      if (alive.current) go(at + 1);
     } catch (err) {
       logger.warn("onboarding", "save failed");
       if (alive.current)
@@ -169,50 +153,69 @@ export default function OnboardingScreen() {
     }
   };
 
-  const back = () => {
-    if (at === 0) {
-      start("choose");
-      return;
+  const enableBiometric = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await biometricService.enable(password);
+      if (!alive.current) return;
+      setBioOn(true);
+      go(at + 1);
+    } catch {
+      if (alive.current) setError(t("addWallet.biometricFailed", { method }));
+    } finally {
+      if (alive.current) setBusy(false);
     }
-    go(at - 1);
   };
 
-  const oneWay = step === "biometric" || step === "phrase" || step === "ready";
-  const savedWallet = saved?.find((w) => w.is_active) ?? saved?.[0] ?? null;
+  const open = async () => {
+    if (busy || !saved || !savedWallet) return;
+    if (!sealPick) return finish(saved);
+    setBusy(true);
+    setError("");
+    try {
+      await walletBridge.sealWallet(savedWallet.id);
+      logger.info("onboarding", "sealed: phrase and key export off");
+      finish(
+        saved.map((w) =>
+          w.id === savedWallet.id ? { ...w, exportable: false, needs_backup: false } : w,
+        ),
+      );
+    } catch (err) {
+      if (alive.current) {
+        setError(messageOf(err, t("backup.saveFailed")));
+        setBusy(false);
+      }
+    }
+  };
 
-  let aside: React.ReactNode = null;
-  if (step === "biometric")
-    aside = (
-      <AsideButton disabled={busy} onClick={() => void saveAndContinue(false)}>
-        {t("addWallet.notNow")}
-      </AsideButton>
-    );
+  const closeRed = (sealed: boolean) => {
+    setRed(false);
+    if (sealed) setSealPick(true);
+    requestAnimationFrame(() => sealSwitch.current?.focus({ preventScroll: true }));
+  };
+
+  const back = () => {
+    if (step === "password" || at === 0) start("choose");
+    else go(at - 1);
+  };
+  const canBack =
+    flow !== "choose" && !busy && (step === "secret" || step === "password" || step === "confirm");
 
   let body: React.ReactNode = null;
-  if (flow === "choose")
-    body = (
-      <ChooseStep
-        sealed={sealed}
-        onCreateNew={() => start("create")}
-        onImport={() => start("import")}
-        onWatch={() => start("watch")}
-        onAdvanced={() => setFlow("advanced")}
-      />
-    );
-  else if (flow === "advanced")
-    body = <AdvancedStep sealed={sealed} onSealed={setSealed} onDone={() => setFlow("choose")} />;
-  else if (step === "secret")
+  if (step === "secret")
     body = (
       <SecretStep
-        watchOnly={flow === "watch"}
+        existing={(wallets ?? []).map((w) => w.address)}
         initialText={secretText}
         onText={setSecretText}
+        onFound={setFound}
         busy={busy}
         error={error}
         onNext={(f) => {
           setFound(f);
-          if (f.kind === "address") void saveAndContinue(false, f);
-          else go(at + 1);
+          go(at + 1);
         }}
       />
     );
@@ -242,9 +245,20 @@ export default function OnboardingScreen() {
         first={password}
         busy={busy}
         error={error}
-        onNext={() => {
-          if (biometric) go(at + 1);
-          else void saveAndContinue(false);
+        onNext={() => void saveAndContinue()}
+      />
+    );
+  else if (step === "phrase" && savedWallet)
+    body = (
+      <PhraseStep
+        walletId={savedWallet.id}
+        password={password}
+        onDone={async () => {
+          const list = await walletBridge.markBackedUp(savedWallet.id);
+          if (!alive.current) return;
+          setSaved(list);
+          setWritten(true);
+          go(at + 1);
         }}
       />
     );
@@ -254,19 +268,8 @@ export default function OnboardingScreen() {
         method={method}
         busy={busy}
         error={error}
-        onUse={() => void saveAndContinue(true)}
-      />
-    );
-  else if (step === "phrase" && savedWallet)
-    body = (
-      <SealedPhraseStep
-        wallet={savedWallet}
-        password={password}
-        onDone={async () => {
-          const list = await walletBridge.finishSeal(savedWallet.id);
-          setSaved(list);
-          if (alive.current) go(steps.indexOf("ready"));
-        }}
+        onUse={() => void enableBiometric()}
+        onSkip={() => go(at + 1)}
       />
     );
   else if (step === "ready" && savedWallet)
@@ -275,30 +278,48 @@ export default function OnboardingScreen() {
         name={savedWallet.name}
         address={savedWallet.address}
         viewOnly={savedWallet.wallet_type === "watch"}
-        onOpen={() => saved && finish(saved)}
+        sealable={flow === "create"}
+        sealed={sealPick}
+        onSeal={() => (sealPick ? setSealPick(false) : setRed(true))}
+        sealRef={sealSwitch}
+        busy={busy}
+        error={error}
+        onOpen={() => void open()}
       />
     );
 
-  if (step === "phrase" && savedWallet)
-    return <div className="h-screen w-full overflow-hidden bg-surface">{body}</div>;
+  const past = (x: StepId) => steps.includes(x) && at > steps.indexOf(x);
+  const card: SetupCard | null =
+    flow === "choose"
+      ? null
+      : {
+          name: savedWallet?.name ?? null,
+          address: savedWallet?.address ?? found?.address ?? null,
+          watch: found?.kind === "address",
+          password: past("confirm") || !!saved,
+          biometric: !biometric ? null : bioOn ? "on" : past("biometric") ? "off" : "unset",
+          phrase: flow !== "create" ? null : sealPick ? "sealed" : written ? "written" : "hidden",
+          method,
+        };
 
   return (
-    <div className="h-screen w-full flex bg-surface overflow-hidden">
-      <BrandPanel />
-      <div className="flex-1 flex flex-col relative h-full bg-surface">
-        <div className="w-full h-full max-w-115 px-8 mx-auto flex flex-col">
-          <StepHeader
-            onBack={flow !== "choose" && !oneWay && !busy ? back : undefined}
-            aside={aside}
-          />
-          <div
-            key={`${flow}-${step ?? ""}`}
-            className="flex-1 min-h-0 flex flex-col animate-in fade-in duration-200 ease-out"
-          >
-            {body}
+    <div data-look="ext" className="onb">
+      <div className="split">
+        <Story card={card} paused={red} />
+        <div className="side">
+          <div className="col">
+            {flow === "choose" ? (
+              <ChooseStep onCreate={() => start("create")} onImport={() => start("import")} />
+            ) : (
+              <>
+                <Header onBack={canBack ? back : undefined} count={steps.length} at={at} />
+                <React.Fragment key={`${flow}-${step}`}>{body}</React.Fragment>
+              </>
+            )}
           </div>
         </div>
       </div>
+      {red && <SealScreen onKeep={() => closeRed(false)} onSeal={() => closeRed(true)} />}
     </div>
   );
 }

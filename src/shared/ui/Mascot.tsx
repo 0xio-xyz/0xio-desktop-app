@@ -3,7 +3,7 @@ import "src/css/mascot.css";
 /** awake states: op opening (dial), up awake loop, zz dozing off, s0 asleep, ld working (dial loop), ok done, en layers pressing in, de layers lifting off */
 export type MascotPhase = "op" | "up" | "zz" | "s0" | "ld" | "ok" | "en" | "de";
 
-const CAP =
+export const CAP =
   "M 30 14 H 70 A 12 12 0 0 1 82 26 V 41 C 82 45.95 85.96 50 94 50 C 85.96 50 82 54.05 82 59 V 74 A 12 12 0 0 1 70 86 H 30 A 12 12 0 0 1 18 74 V 59 C 18 54.05 14.04 50 6 50 C 14.04 50 18 45.95 18 41 V 26 A 12 12 0 0 1 30 14 Z";
 
 const ARM_L = "M 26 41 H 18 C 18 45.95 14.04 50 6 50 C 14.04 50 18 54.05 18 59 H 26 Z";

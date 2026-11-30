@@ -25,6 +25,8 @@
 - AI assistant: chat history beside New chat lists the project's chats by day (open, delete with Undo); New chat and Cmd N keep the old chat; up to 50 chats per project.
 - AI assistant: prompt caching on Anthropic (prompt, file and earlier chat marked) and a stable prefix for OpenAI-compatible providers; token and cache usage in the log.
 - Circles: fhe.verify_zero and fhe.verify_bound check a cipher proof under the wallet's registered key, with webcli's circle hfhe policy, size caps, cipher shape limits and one verification at a time.
+- First run: a small 0xio Desktop window beside the steps tours sealing, site signing, Brace, circles and contracts, then shows the wallet being made; still with Reduce Motion.
+- First run: Seal recovery phrase on the ready screen behind a full red warning; Keep unsealed is the default and sealing takes a 1.5 s hold.
 
 ### Changed
 
@@ -47,6 +49,10 @@
 - Inter and JetBrains Mono ship with the app; nothing is fetched from Google Fonts.
 - Crash reporting removed; the app sends no error reports.
 - One copy at a time: opening the app again shows the running window.
+- First run: Welcome offers Create new wallet and Import wallet only; Watch address and Advanced options are gone (an address pasted into Import is added view only and still gets a password).
+- First run: Create always shows the recovery phrase, held to show, before Touch ID and the ready screen; I wrote them down clears the Home backup reminder.
+- First run: the Import field tags a phrase, a private key or an address on its line and the button reads Import or Add view only.
+- First run: Back on Create a password returns to Welcome and discards the new wallet.
 
 ### Fixed
 

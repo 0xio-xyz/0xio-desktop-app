@@ -12,15 +12,11 @@ import {
   type SecretChecks,
 } from "src/features/security/onboarding/readSecret";
 import { loadSecretChecks } from "src/features/security/onboarding/wordlist";
-import {
-  FlowCopy,
-  FlowLayout,
-  NoteLine,
-  PrimaryButton,
-  middleCut,
-} from "src/features/security/onboarding/StepParts";
+import { middleCut } from "src/features/security/onboarding/StepParts";
+import { Btn, StepPane, useUnit } from "src/features/security/onboarding/ui";
 
 const SECRET_INPUT_MAX = 1024;
+const RESOLVE_AFTER = 350;
 
 export type FoundWallet =
   | { kind: "phrase"; words: string[]; address: string; isPadded: boolean }
@@ -28,21 +24,24 @@ export type FoundWallet =
   | { kind: "address"; address: string };
 
 export default function SecretStep({
-  watchOnly = false,
+  existing,
   initialText = "",
   onText,
+  onFound,
   busy,
   error = "",
   onNext,
 }: {
-  watchOnly?: boolean;
+  existing: string[];
   initialText?: string;
   onText?: (text: string) => void;
+  onFound?: (found: FoundWallet | null) => void;
   busy: boolean;
   error?: string;
   onNext: (found: FoundWallet) => void;
 }) {
   const { t } = useTranslation();
+  const unit = useUnit();
   const [text, setText] = useState(initialText);
   const [checks, setChecks] = useState<SecretChecks | null>(null);
   const [detection, setDetection] = useState<Detection>({ kind: "empty" });
@@ -50,6 +49,7 @@ export default function SecretStep({
   const [found, setFound] = useState<FoundWallet | null>(null);
   const [balance, setBalance] = useState<number | null>(null);
   const seq = useRef(0);
+  const latest = useRef(initialText);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useMountEffect(() => {
@@ -58,7 +58,7 @@ export default function SecretStep({
       .then((c) => {
         if (!alive) return;
         setChecks(c);
-        if (initialText) read(initialText, c);
+        if (latest.current) read(latest.current, c);
       })
       .catch(() => {});
     return () => {
@@ -91,6 +91,7 @@ export default function SecretStep({
       }
       if (run !== seq.current) return;
       setFound(next);
+      onFound?.(next);
       void readBalance(next.address, run);
     } catch {
       if (run === seq.current) setFailed(true);
@@ -99,11 +100,13 @@ export default function SecretStep({
 
   const read = (input: string, using: SecretChecks | null = checks) => {
     const value = input.slice(0, SECRET_INPUT_MAX);
+    latest.current = value;
     setText(value);
     onText?.(value);
     const run = ++seq.current;
     if (timer.current) clearTimeout(timer.current);
     setFound(null);
+    onFound?.(null);
     setFailed(false);
     setBalance(null);
     if (!using) {
@@ -112,10 +115,11 @@ export default function SecretStep({
     }
     const d = detectSecret(value, using);
     setDetection(d);
-    const secret = d.kind === "phrase" || d.kind === "key";
-    if (secret && watchOnly) return;
-    if (secret || d.kind === "address")
-      timer.current = setTimeout(() => void resolve(d, run), d.kind === "address" ? 0 : 350);
+    if (d.kind === "phrase" || d.kind === "key" || d.kind === "address")
+      timer.current = setTimeout(
+        () => void resolve(d, run),
+        d.kind === "address" ? 0 : RESOLVE_AFTER,
+      );
   };
 
   const paste = () =>
@@ -125,72 +129,66 @@ export default function SecretStep({
         read(v.trim());
         const kind = checks
           ? detectSecret(v.trim().slice(0, SECRET_INPUT_MAX), checks).kind
-          : watchOnly
-            ? "address"
-            : "key";
-        const harmless = ["empty", "address", "evmAddress", ...(watchOnly ? ["partial"] : [])];
-        if (!harmless.includes(kind)) void walletBridge.clearPastedSecret(v).catch(() => {});
+          : "key";
+        if (!["empty", "address", "evmAddress"].includes(kind))
+          void walletBridge.clearPastedSecret(v).catch(() => {});
       })
       .catch(() => {});
 
-  const ready = !!found && !busy;
+  const duplicate = !!found && existing.includes(found.address);
+  const ready = !!found && !duplicate && !busy;
   const next = () => {
     if (found && ready) onNext(found);
   };
 
   let note = "";
   let negative = false;
-  const k = detection.kind;
-  if (watchOnly && (k === "phrase" || k === "key")) {
-    negative = true;
-    note = t("addWallet.watchNeedsAddress");
-  } else if (detection.kind === "typing" && detection.count > 1)
+  if (detection.kind === "typing" && detection.count > 1)
     note = t("addWallet.detectCount", { n: detection.count, target: detection.target });
   else if (detection.kind === "tooMany") {
     negative = true;
     note = t("addWallet.detectTooMany", { n: detection.count });
-  } else if (detection.kind === "badWord") {
-    negative = true;
+  } else if (detection.kind === "badWord")
     note = t("addWallet.detectBadWord", { word: detection.word });
-  } else if (detection.kind === "phrase") {
-    negative = failed;
-    note = failed
-      ? t("addWallet.phraseInvalid")
-      : t("addWallet.detectWords", { n: detection.words.length });
-  } else if (detection.kind === "key") {
-    negative = failed;
-    note = failed ? t("addWallet.keyInvalid") : t("addWallet.detectKey");
-  } else if (detection.kind === "address") note = watchOnly ? "" : t("addWallet.detectAddress");
-  else if (detection.kind === "evmKey") {
+  else if (detection.kind === "phrase" && failed) {
+    negative = true;
+    note = t("addWallet.phraseInvalid");
+  } else if (detection.kind === "key" && failed) {
+    negative = true;
+    note = t("addWallet.keyInvalid");
+  } else if (detection.kind === "evmKey") {
     negative = true;
     note = t("addWallet.detectEvmKey");
   } else if (detection.kind === "evmAddress") {
     negative = true;
     note = t("addWallet.detectEvmAddress");
   }
+  if (error) {
+    negative = true;
+    note = error;
+  }
 
-  const kindLabel =
-    found?.kind === "address"
-      ? t("addWallet.kindViewOnly")
-      : found?.kind === "key"
-        ? t("addWallet.kindKey")
-        : t("addWallet.kindPhrase");
+  const tag = !found
+    ? null
+    : duplicate
+      ? t("addWallet.alreadyAdded")
+      : found.kind === "phrase"
+        ? t("onboarding.tagPhrase")
+        : found.kind === "key"
+          ? t("addWallet.kindKey")
+          : t("onboarding.tagAddress");
   const suggestion = detection.kind === "badWord" ? detection.suggestion : null;
 
   return (
-    <FlowLayout
-      footer={
-        <PrimaryButton onClick={next} disabled={!found} loading={busy}>
-          {t("onboarding.continue")}
-        </PrimaryButton>
+    <StepPane
+      title={t("addWallet.addTitle")}
+      foot={
+        <Btn onClick={next} disabled={!ready} busy={busy}>
+          {found?.kind === "address" ? t("onboarding.addViewOnly") : t("onboarding.import")}
+        </Btn>
       }
     >
-      <FlowCopy
-        title={watchOnly ? t("addWallet.watchTitle") : t("addWallet.addTitle")}
-        sub={watchOnly ? t("addWallet.watchSub") : t("addWallet.addSub")}
-      />
-
-      <div className="flex flex-col gap-2 rounded-xl bg-surface-input px-4 py-3 focus-within:ring-1 focus-within:ring-content-muted/50 transition-shadow">
+      <div className="ta">
         <textarea
           value={text}
           maxLength={SECRET_INPUT_MAX}
@@ -200,51 +198,44 @@ export default function SecretStep({
           autoCorrect="off"
           autoCapitalize="off"
           spellCheck={false}
-          aria-label={watchOnly ? t("wallet.publicAddress") : t("addWallet.fieldLabel")}
-          placeholder={watchOnly ? t("wallet.addressPlaceholder") : t("addWallet.fieldPlaceholder")}
-          className="w-full h-24 bg-transparent resize-none outline-none font-mono text-meta leading-relaxed text-content placeholder:text-content-muted"
+          aria-label={t("addWallet.fieldLabel")}
+          placeholder={t("addWallet.fieldPlaceholder")}
         />
-        <button
-          type="button"
-          onClick={paste}
-          className="self-start h-7 px-3 rounded-full bg-content/10 text-meta font-semibold text-content hover:bg-content/15 transition-colors cursor-pointer"
-        >
-          {t("addWallet.paste")}
-        </button>
+        <div className="tarow">
+          <button type="button" className="chip" onClick={paste}>
+            {t("addWallet.paste")}
+          </button>
+          {tag && <span className={`tag${duplicate ? " neg" : ""}`}>{tag}</span>}
+        </div>
       </div>
-
-      <NoteLine negative={negative || !!error}>{error || note}</NoteLine>
-
-      <div className="mt-2 min-h-16">
+      <p className={`note${negative ? " neg" : ""}`} aria-live="polite">
+        {note}
+      </p>
+      <div className="slot">
         {suggestion && (
           <button
             type="button"
+            className="chip acc"
             onClick={() => {
               if (detection.kind === "badWord")
                 read(replaceWord(text, detection.index, suggestion));
             }}
-            className="h-7 px-3 rounded-full bg-accent/15 text-accent text-meta font-semibold cursor-pointer hover:bg-accent/25 transition-colors"
           >
             {t("addWallet.useWord", { word: suggestion })}
           </button>
         )}
         {found && (
-          <div className="flex items-center gap-3 rounded-xl bg-surface-card p-3.5 animate-in fade-in duration-200">
-            <WalletAvatar address={found.address} size={36} />
-            <span className="flex-1 min-w-0 flex flex-col gap-0.5">
-              <span className="font-mono text-meta text-content whitespace-nowrap">
-                {middleCut(found.address)}
-              </span>
-              <span className="text-meta text-content-muted">{kindLabel}</span>
-            </span>
-            {balance !== null && (
-              <span className="text-body font-semibold text-content whitespace-nowrap tabular-nums">
-                {formatOCT(balance)} <span className="text-content-muted font-medium">OCT</span>
+          <div className="found">
+            <WalletAvatar address={found.address} size={Math.round(unit * 2.25)} />
+            <span className="ad mono">{middleCut(found.address)}</span>
+            {!duplicate && balance !== null && (
+              <span className="bal">
+                {formatOCT(balance)} <i>OCT</i>
               </span>
             )}
           </div>
         )}
       </div>
-    </FlowLayout>
+    </StepPane>
   );
 }

@@ -1,11 +1,5 @@
 import { useTranslation } from "src/i18n/react";
-import {
-  FlowCopy,
-  FlowLayout,
-  NoteLine,
-  PasswordField,
-  PrimaryButton,
-} from "src/features/security/onboarding/StepParts";
+import { Btn, SecretField, StepPane } from "src/features/security/onboarding/ui";
 import { MIN_PASSWORD, strengthBars } from "src/features/security/onboarding/strength";
 
 export default function PasswordStep({
@@ -33,7 +27,6 @@ export default function PasswordStep({
   const next = () => {
     if (ready && !busy) onNext();
   };
-
   const strengthWord = [
     t("addWallet.tooShort"),
     t("addWallet.strengthWeak"),
@@ -41,23 +34,21 @@ export default function PasswordStep({
     t("addWallet.strengthGood"),
     t("addWallet.strengthStrong"),
   ][bars];
-  const note = confirm ? (mismatch ? t("addWallet.noMatch") : "") : value ? strengthWord : "";
+  const note =
+    error || (confirm ? (mismatch ? t("addWallet.noMatch") : "") : value ? strengthWord : "");
   const label = confirm ? t("addWallet.passwordAgain") : t("addWallet.password");
 
   return (
-    <FlowLayout
+    <StepPane
+      title={confirm ? t("addWallet.againTitle") : t("addWallet.passwordTitle")}
       onSubmit={next}
-      footer={
-        <PrimaryButton onClick={next} disabled={!ready} loading={busy}>
+      foot={
+        <Btn onClick={next} disabled={!ready || busy} busy={busy}>
           {t("onboarding.continue")}
-        </PrimaryButton>
+        </Btn>
       }
     >
-      <FlowCopy
-        title={confirm ? t("addWallet.againTitle") : t("addWallet.passwordTitle")}
-        sub={confirm ? t("addWallet.againSub") : t("addWallet.passwordSub")}
-      />
-      <PasswordField
+      <SecretField
         key={phase}
         value={value}
         onChange={onChange}
@@ -66,21 +57,14 @@ export default function PasswordStep({
         invalid={mismatch}
         disabled={busy}
       />
-      <div
-        aria-hidden="true"
-        className="flex gap-1 mt-3"
-        style={{ visibility: confirm ? "hidden" : "visible" }}
-      >
+      <div className={`bars${confirm ? " hide" : ""}`} aria-hidden="true">
         {[1, 2, 3, 4].map((i) => (
-          <span
-            key={i}
-            className={`flex-1 h-0.75 rounded-full transition-colors duration-200 ease-out ${
-              i <= bars ? "bg-accent" : "bg-surface-highlight"
-            }`}
-          />
+          <i key={i} className={i <= bars ? "on" : ""} />
         ))}
       </div>
-      <NoteLine negative={mismatch || !!error}>{error || note}</NoteLine>
-    </FlowLayout>
+      <p className={`note${mismatch || error ? " neg" : ""}`} aria-live="polite">
+        {note}
+      </p>
+    </StepPane>
   );
 }
