@@ -42,6 +42,7 @@ async function openSend(readiness: TraySnapshot["privateReadiness"]) {
     clients: 0,
     computing: false,
     computingExtension: false,
+    computingPhone: null,
     openAtLogin: false,
   };
   tauri.invoke.mockImplementation(async (cmd: string) =>

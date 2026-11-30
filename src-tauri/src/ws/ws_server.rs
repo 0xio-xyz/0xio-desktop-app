@@ -1071,6 +1071,10 @@ fn paired_json(store: &PairStore) -> Vec<Value> {
     origins.chain(natives).collect()
 }
 
+pub fn forget_window(state: &AppState) -> Option<u64> {
+    with_store(state, |s| s.settings.window())
+}
+
 pub fn notify_sites_on(state: &AppState) -> bool {
     with_store(state, |s| s.settings.notify_sites)
 }

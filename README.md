@@ -68,7 +68,7 @@ The full list by area is in [docs/ui.md](docs/ui.md), [docs/privacy.md](docs/pri
 
 ### Rust core
 
-`src-tauri/src/`, set up in `lib.rs`, which lists every command. It holds the vault and signs (`wallet/`), runs the PVAC engine on a thread pool (`pvac/`), serves the local socket and pairing (`ws/`), keeps the records of connected sites and serves sandboxed frames for living NFTs and `oct://` pages (`sites/`), sends node calls (`net/`), owns the menu bar icon and panel (`system/tray.rs`) and checks which window called (`guard/`). See [docs/core.md](docs/core.md).
+`src-tauri/src/`, set up in `lib.rs`, which lists every command. It holds the vault and signs (`wallet/`), runs the PVAC engine on a thread pool (`pvac/`), serves the local socket and pairing (`ws/`), runs proofs for braced phones over the local Wi-Fi (`brace/`), keeps the records of connected sites and serves sandboxed frames for living NFTs and `oct://` pages (`sites/`), sends node calls (`net/`), owns the menu bar icon and panel (`system/tray.rs`) and checks which window called (`guard/`). See [docs/core.md](docs/core.md).
 
 ### Main window
 

@@ -10,6 +10,7 @@ A public overview of how 0xio Desktop holds keys, runs the PVAC privacy engine, 
 | `src-tauri/src/wallet/` | Vault, keys and signing (`wallet_commands.rs`), Touch ID (`touch_id.rs`), secret clipboard |
 | `src-tauri/src/pvac/` | PVAC commands, the proof thread pool, stealth output matching |
 | `src-tauri/src/ws/` | Local socket server, pairing (`ws_auth.rs`), site queue (`ws_sites.rs`) |
+| `src-tauri/src/brace/` | Braced phones: Wi-Fi listener and service names (`carrier.rs`, `link.rs`), sealed frames (`wire.rs`), proof jobs (`jobs.rs`) |
 | `src-tauri/src/sites/` | Site records and request lifecycle, relayed and direct sites, sandboxed frames, notifications |
 | `src-tauri/src/dapp/` | dApp windows, their injected provider and the bridge to the main window |
 | `src-tauri/src/net/` | Node RPC (`node_rpc.rs`) and NFT media fetch (`nft_fetch.rs`) |

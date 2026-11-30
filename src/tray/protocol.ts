@@ -153,6 +153,8 @@ export interface TrayState {
   computing: boolean;
   /** The running proof is for the extension (the rest are this wallet's own). */
   computingExtension: boolean;
+  /** The braced phone the running proof is for. */
+  computingPhone: string | null;
   openAtLogin: boolean;
 }
 

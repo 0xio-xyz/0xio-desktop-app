@@ -8,6 +8,7 @@ const EMPTY: TrayState = {
   clients: 0,
   computing: false,
   computingExtension: false,
+  computingPhone: null,
   openAtLogin: false,
 };
 
@@ -34,6 +35,9 @@ export function useTrayState() {
       ),
       listen<boolean>("ext-computing-changed", ({ payload }) =>
         setState((s) => ({ ...s, computingExtension: payload })),
+      ),
+      listen<string | null>("brace-computing-changed", ({ payload }) =>
+        setState((s) => ({ ...s, computingPhone: payload })),
       ),
       listen<TraySendProgress>("tray-progress", ({ payload }) => setProgress(payload)),
       listen("tray-opened", () => {

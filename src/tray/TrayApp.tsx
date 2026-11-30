@@ -136,9 +136,11 @@ export default function TrayApp() {
 function StatusLine({ state, progress }: { state: TrayState; progress: TraySendProgress | null }) {
   const snap = state.snapshot;
   const engine = state.computing
-    ? state.computingExtension
-      ? "Proving for the extension"
-      : "Proving"
+    ? state.computingPhone
+      ? `Proving for ${state.computingPhone}`
+      : state.computingExtension
+        ? "Proving for the extension"
+        : "Proving"
     : state.clients > 0
       ? "Extension connected"
       : "Private proofs on";

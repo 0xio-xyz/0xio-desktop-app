@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useTranslation } from "src/i18n/react";
 import type { TFunction } from "src/i18n/core";
 import {
@@ -41,11 +42,13 @@ export default function PairedApps({
   sitesOf,
   removing,
   onRemoving,
+  children,
 }: {
   pairing: PairedAppsState;
   sitesOf: (key: string) => RelayRecord[];
   removing: string | null;
   onRemoving: (key: string | null) => void;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const { list, settings, permission, forget, save, openNotifySettings } = pairing;
@@ -90,6 +93,7 @@ export default function PairedApps({
           ),
         )}
       </Group>
+      {children}
       <Group caption={t("settings.connections")}>
         <Row label={t("pairing.directTitle")}>
           <Toggle

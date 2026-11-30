@@ -52,6 +52,7 @@ const tray = (locked = false): TrayState => ({
   clients: 1,
   computing: false,
   computingExtension: false,
+  computingPhone: null,
   openAtLogin: false,
 });
 

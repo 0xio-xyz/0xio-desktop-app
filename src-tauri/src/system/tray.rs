@@ -648,6 +648,7 @@ pub fn tray_get_state<R: Runtime>(webview: Webview<R>, app: AppHandle<R>) -> Res
         "clients": state.connected_clients(),
         "computing": state.is_computing(),
         "computingExtension": state.is_ext_computing(),
+        "computingPhone": crate::brace::busy_phone(&state),
         "openAtLogin": autostart::is_enabled(),
     }))
 }

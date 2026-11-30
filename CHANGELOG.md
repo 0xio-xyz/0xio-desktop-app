@@ -25,6 +25,7 @@
 - AI assistant: chat history beside New chat lists the project's chats by day (open, delete with Undo); New chat and Cmd N keep the old chat; up to 50 chats per project.
 - AI assistant: prompt caching on Anthropic (prompt, file and earlier chat marked) and a stable prefix for OpenAI-compatible providers; token and cache usage in the log.
 - Circles: fhe.verify_zero and fhe.verify_bound check a cipher proof under the wallet's registered key, with webcli's circle hfhe policy, size caps, cipher shape limits and one verification at a time.
+- Braced phones (Security and privacy): a phone paired over Wi-Fi (QR, pick-of-three code, Reject or Brace) runs its amount, key owner and migration proofs on this computer; off by default, local network only, the phone checks every result.
 - First run: a small 0xio Desktop window beside the steps tours sealing, site signing, Brace, circles and contracts, then shows the wallet being made; still with Reduce Motion.
 - First run: Seal recovery phrase on the ready screen behind a full red warning; Keep unsealed is the default and sealing takes a 1.5 s hold.
 

@@ -721,9 +721,11 @@ function Header({
     <>
       <span className={`cli-dot${state.computing ? " busy" : ""}`} />
       {state.computing
-        ? state.computingExtension
-          ? "proving for the extension"
-          : "proving"
+        ? state.computingPhone
+          ? `proving for ${state.computingPhone}`
+          : state.computingExtension
+            ? "proving for the extension"
+            : "proving"
         : state.clients > 0
           ? "private proofs on, extension connected"
           : "private proofs on"}

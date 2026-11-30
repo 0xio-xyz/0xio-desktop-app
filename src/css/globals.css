@@ -311,4 +311,37 @@
       animation: none;
     }
   }
+
+  .brace-dots i {
+    width: 4px;
+    height: 4px;
+    border-radius: 9999px;
+    background: var(--color-content-muted);
+    opacity: 0.35;
+    animation: brace-dot 1.2s steps(1, end) infinite;
+  }
+  .brace-dots i:nth-child(2) {
+    animation-delay: 0.3s;
+  }
+  .brace-dots i:nth-child(3) {
+    animation-delay: 0.6s;
+  }
+  .brace-dots i:nth-child(4) {
+    animation-delay: 0.9s;
+  }
+  @keyframes brace-dot {
+    0% {
+      opacity: 1;
+      background: var(--color-content);
+    }
+    25% {
+      opacity: 0.35;
+      background: var(--color-content-muted);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .brace-dots i {
+      animation: none;
+    }
+  }
 }

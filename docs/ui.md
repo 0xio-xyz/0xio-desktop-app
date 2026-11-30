@@ -34,6 +34,7 @@ Routes are in `src/App.tsx` (React Router with the app's own history, `src/lib/a
 - **Header:** search (Cmd K), the notification bell and Lock (Cmd L) in one group, with a live status beside it (Updated 12 s ago, Refresh on hover, Could not update with Retry).
 - **Notifications:** the bell lists, for the open wallet and network, transfers in, private transfers to claim, results of your actions, site and pairing requests, a key update on hold, an update ready and Touch ID turning off, each with one action. Its count only counts what needs you. Kept in `src/services/notices/notifications.ts`, fed by `src/hooks/app/useNoticeSources.ts`; Settings picks which also show as system notifications.
 - **Settings:** General, Appearance, Security and Privacy, Network and Advanced, each with a live panel (backups per wallet and paired apps, a drawing of the chosen look, the chain head and latency of every network, cache and log sizes and proof threads in use).
+- **Braced phones** (`src/features/brace/`): under Paired apps in Security and Privacy, the on switch, the list of braced phones (nearby or not, rename, forget) and Brace a phone, which opens the side panel with the QR, the code and Reject or Brace. The live panel shows Wi-Fi, how many phones are braced and which one is computing now; the menu bar reads "Proving for" that phone.
 
 Privacy screens are in [privacy.md](privacy.md); the browser, Circles and connected sites in [sites.md](sites.md).
 

@@ -56,6 +56,7 @@ const tray = (s: TraySnapshot | null = snap()): TrayState => ({
   clients: 0,
   computing: false,
   computingExtension: false,
+  computingPhone: null,
   openAtLogin: false,
 });
 

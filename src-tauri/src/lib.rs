@@ -1,3 +1,4 @@
+mod brace;
 mod dapp;
 mod guard;
 mod net;
@@ -407,6 +408,13 @@ pub fn run() {
             ws_server::ws_pair_forget,
             ws_server::ws_pair_settings,
             ws_server::ws_pair_set_settings,
+            brace::brace_commands::brace_state,
+            brace::brace_commands::brace_set_on,
+            brace::brace_commands::brace_pair_open,
+            brace::brace_commands::brace_pair_close,
+            brace::brace_commands::brace_pair_respond,
+            brace::brace_commands::brace_forget,
+            brace::brace_commands::brace_rename,
             site_relay::site_list,
             site_relay::site_queue,
             site_relay::site_review_open,
@@ -526,6 +534,7 @@ pub fn run() {
             }
 
             let _ = app_state.app_handle.set(handle.clone());
+            brace::refresh(&app_state);
             let state_for_lock = app_state.clone();
             wallet_commands::on_session_end(move |idle| state_for_lock.session_ended(idle));
 

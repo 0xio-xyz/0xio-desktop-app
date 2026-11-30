@@ -51,6 +51,10 @@ Each claim is kept per network and address (`claimLedger.ts`).
 
 A paired 0xio extension sends its proof work here instead of running it in the browser. It sends its own PVAC seed (`init`), never a signing key, and only after both sides proved the pairing. The extension's context is kept apart from the app's own. Extensions 3.0.3 and older, which cannot pair, may still run their proof calls while Settings, Paired apps, Allow older extensions without pairing is on (off by default). See [sites.md](sites.md).
 
+## Proofs for a braced phone
+
+The 0xio app on a phone can hand its heavy private proofs (amount, key owner, migration) to this computer over the local Wi-Fi. Settings, Security and privacy, Braced phones turns it on (off by default); Brace a phone shows a QR, the phone picks the matching code and the computer confirms with Reject or Brace. The listener binds only the Wi-Fi interface's address, drops peers outside its subnet, advertises rotating names that carry no wallet data, and runs only while bracing is on and a phone is stored or the panel is open. A session holds the phone's PVAC master seed (never a signing key) until it disconnects, the wallet locks or the app quits. The phone verifies every result before using it. Protocol `0xio-phone-v2`, code in `src-tauri/src/brace/`, shared test vectors in `src-tauri/tests/brace-vectors.json`.
+
 ## Rules
 
 - The engine follows the PVAC implementation in webcli exactly; proof bytes must match it.

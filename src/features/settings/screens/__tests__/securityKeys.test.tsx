@@ -25,6 +25,9 @@ vi.mock("src/features/dapp/hooks/usePairedApps", () => ({
   usePairedApps: () => ({ list: [] }),
 }));
 vi.mock("src/features/dapp/hooks/useDappSites", () => ({ useDappSites: () => [] }));
+vi.mock("src/features/brace/hooks/useBrace", () => ({
+  useBrace: () => ({ snap: null, qr: null }),
+}));
 vi.mock("src/features/dapp/hooks/useRelaySites", () => ({
   recordKey: () => "",
   useRelaySites: () => ({ list: [] }),

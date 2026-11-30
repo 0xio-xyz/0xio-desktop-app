@@ -64,6 +64,7 @@ pub struct AppState {
     pub ws_site_queue: Mutex<crate::ws::ws_sites::SiteQueue>,
     pub ws_site_subs: Mutex<crate::sites::site_relay::SiteSubs>,
     pub ws_site_notices: Mutex<crate::ws::ws_sites::SiteNotices>,
+    pub brace: crate::brace::Brace,
 }
 
 impl AppState {
@@ -87,11 +88,13 @@ impl AppState {
             ws_site_queue: Mutex::new(crate::ws::ws_sites::SiteQueue::default()),
             ws_site_subs: Mutex::new(HashMap::new()),
             ws_site_notices: Mutex::new(crate::ws::ws_sites::SiteNotices::default()),
+            brace: crate::brace::Brace::default(),
         })
     }
 
     pub fn session_ended(&self, idle: bool) {
         self.ctx.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        crate::brace::end_sessions(self);
         if idle {
             if let Some(handle) = self.app_handle.get() {
                 let _ = handle.emit_to("main", "wallet-idle-locked", ());

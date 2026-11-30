@@ -5,6 +5,9 @@ import WalletAvatar from "src/shared/ui/WalletAvatar";
 import PasswordPrompt from "src/features/wallet/components/PasswordPrompt";
 import PairedApps from "src/features/dapp/components/PairedApps";
 import { usePairedApps } from "src/features/dapp/hooks/usePairedApps";
+import BracedPhones from "src/features/brace/components/BracedPhones";
+import BracePanel from "src/features/brace/components/BracePanel";
+import { useBrace } from "src/features/brace/hooks/useBrace";
 import { useDappSites } from "src/features/dapp/hooks/useDappSites";
 import {
   recordKey,
@@ -60,6 +63,8 @@ export default function SecuritySection() {
   const { activeWallet, wallets, networkId, showMessage } = useWallet();
   const security = useSecurityState();
   const pairing = usePairedApps();
+  const brace = useBrace();
+  const [bracing, setBracing] = useState(false);
   const sites = useDappSites(networkId);
   const relay = useRelaySites();
   const waiting = useWaitingSiteRequests();
@@ -138,7 +143,14 @@ export default function SecuritySection() {
     }
   };
 
-  const panel = removingApp ? (
+  const closeBrace = () => {
+    setBracing(false);
+    void brace.closePairing();
+  };
+
+  const panel = bracing ? (
+    <BracePanel brace={brace} onClose={closeBrace} />
+  ) : removingApp ? (
     <StatusPanel>
       <RemovingPanel
         name={removingName(removingApp.name, removingApp.origin)}
@@ -161,6 +173,7 @@ export default function SecuritySection() {
       security={security}
       autoLockLabel={autoLockOptions.find((o) => o.value === autoLock)?.label ?? ""}
       pairing={pairing}
+      brace={brace.snap}
       siteCount={sites.length + relaySitesOn(networkId, relay.list).length}
       waiting={waiting}
     />
@@ -229,7 +242,23 @@ export default function SecuritySection() {
           setPickedSite(null);
           setRemoving(key);
         }}
-      />
+      >
+        <BracedPhones
+          brace={{
+            ...brace,
+            setOn: (on) => {
+              if (!on) setBracing(false);
+              return brace.setOn(on);
+            },
+          }}
+          onBrace={() => {
+            setPickedSite(null);
+            setRemoving(null);
+            setBracing(true);
+            void brace.openPairing();
+          }}
+        />
+      </PairedApps>
 
       <RelaySitesGroup
         list={relay.list}

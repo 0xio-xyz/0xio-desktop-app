@@ -5,6 +5,7 @@ import { useWallet } from "src/contexts/useWallet";
 import { BACKUP_ROUTE, walletNeedsBackup } from "src/hooks/wallet/useNeedsBackup";
 import { lastUsedPhrase, pairedFrom } from "src/features/dapp/components/PairedApps";
 import type { PairedAppsState } from "src/features/dapp/hooks/usePairedApps";
+import type { BraceJob, BraceSnapshot } from "src/features/brace/hooks/useBrace";
 import {
   KV,
   Live,
@@ -18,12 +19,14 @@ export default function SecurityPanel({
   security,
   autoLockLabel,
   pairing,
+  brace,
   siteCount,
   waiting,
 }: {
   security: SecurityState;
   autoLockLabel: string;
   pairing: PairedAppsState;
+  brace: BraceSnapshot | null;
   siteCount: number;
   waiting: number | null;
 }) {
@@ -36,6 +39,9 @@ export default function SecurityPanel({
     null,
   );
   const keyed = (wallets ?? []).filter((w) => w.wallet_type !== "watch");
+  const nearby = brace?.phones.filter((p) => p.nearby) ?? [];
+  const working = brace?.phones.find((p) => p.busy) ?? null;
+  const jobName = (job: BraceJob) => t(`brace.job.${job}`);
 
   const bioValue = !biometric
     ? null
@@ -63,6 +69,26 @@ export default function SecurityPanel({
             : undefined
         }
       />
+      {brace && !brace.on && <KV label={t("brace.title")} value={t("settings.off")} />}
+      {brace?.on && (
+        <>
+          <KV label={t("brace.connection")} value={t("brace.wifi")} />
+          <KV
+            label={t("brace.title")}
+            value={brace.phones.length}
+            sub={
+              nearby.length > 0
+                ? t("brace.nearbyOf", { name: nearby[0].name, count: nearby.length })
+                : undefined
+            }
+          />
+          <KV
+            label={t("brace.computingNowTitle")}
+            value={working ? working.name : t("brace.none")}
+            sub={working?.busy ? jobName(working.busy) : undefined}
+          />
+        </>
+      )}
       <KV
         label={t("settings.olderExtensions")}
         value={
